@@ -1913,9 +1913,7 @@
         if (Array.isArray(batch.suggestions)) {
           bucket.suggestions = batch.suggestions.slice();
         }
-        if (Array.isArray(batch.hits)) {
-          bucket.hits = batch.hits.slice();
-        }
+        bucket.hits = Array.isArray(batch.hits) ? batch.hits : [];
         searchState.error = "";
         scheduleSearchRender();
       }

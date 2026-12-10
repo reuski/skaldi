@@ -320,6 +320,7 @@ func (m *Manager) start(ctx context.Context) (*mpvProcess, error) {
 		"--no-terminal",
 		fmt.Sprintf("--input-ipc-server=%s", m.cfg.MpvSocket),
 		"--ytdl-format=bestaudio/best",
+		"--ytdl-raw-options=check-formats=",
 		"--af=dynaudnorm",
 		"--audio-client-name=skaldi",
 		"--gapless-audio=yes",

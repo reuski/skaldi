@@ -36,7 +36,6 @@ const (
 	ytMusicAlbumSearchLimit       = 4
 	ytMusicAlbumEnrichmentLimit   = 2
 	ytMusicAlbumPreviewTrackLimit = 40
-	ytMusicAlbumReadyGrace        = 150 * time.Millisecond
 	maxSuggestionCount            = 8
 	minRemoteQueryRunes           = 2
 	searchCacheLimit              = 64
@@ -73,8 +72,8 @@ type SearchBucket string
 const (
 	SearchBucketSuggestions SearchBucket = "suggestions"
 	SearchBucketExternal    SearchBucket = "external"
-	SearchBucketYouTube     SearchBucket = "youtube"
-	SearchBucketYTMusic     SearchBucket = "ytmusic"
+	SearchBucketYouTube     SearchBucket = SourceYouTube
+	SearchBucketYTMusic     SearchBucket = SourceYTMusic
 )
 
 type SearchHitKind string
@@ -155,14 +154,15 @@ type ytDlpResponse struct {
 }
 
 type Resolver struct {
-	cfg             *bootstrap.Config
-	subsonic        *SubsonicClient
-	suggestClient   *http.Client
-	warnings        []error
-	suggestionCache *searchCache[[]string]
-	externalCache   *searchCache[[]SearchHit]
-	youtubeCache    *searchCache[[]Track]
-	ytMusicCache    *searchCache[[]SearchHit]
+	cfg               *bootstrap.Config
+	subsonic          *SubsonicClient
+	suggestClient     *http.Client
+	warnings          []error
+	suggestionCache   *searchCache[[]string]
+	externalCache     *searchCache[[]SearchHit]
+	youtubeCache      *searchCache[[]Track]
+	ytMusicSongCache  *searchCache[[]Track]
+	ytMusicAlbumCache *searchCache[[]SearchHit]
 }
 
 type cacheResult[T any] struct {
@@ -187,12 +187,13 @@ type searchCache[T any] struct {
 
 func New(cfg *bootstrap.Config) (*Resolver, error) {
 	r := &Resolver{
-		cfg:             cfg,
-		suggestClient:   &http.Client{Timeout: suggestionTimeout},
-		suggestionCache: newSearchCache[[]string](suggestionCacheTTL, searchCacheLimit),
-		externalCache:   newSearchCache[[]SearchHit](externalCacheTTL, searchCacheLimit),
-		youtubeCache:    newSearchCache[[]Track](youtubeCacheTTL, searchCacheLimit),
-		ytMusicCache:    newSearchCache[[]SearchHit](ytMusicCacheTTL, searchCacheLimit),
+		cfg:               cfg,
+		suggestClient:     &http.Client{Timeout: suggestionTimeout},
+		suggestionCache:   newSearchCache[[]string](suggestionCacheTTL, searchCacheLimit),
+		externalCache:     newSearchCache[[]SearchHit](externalCacheTTL, searchCacheLimit),
+		youtubeCache:      newSearchCache[[]Track](youtubeCacheTTL, searchCacheLimit),
+		ytMusicSongCache:  newSearchCache[[]Track](ytMusicCacheTTL, searchCacheLimit),
+		ytMusicAlbumCache: newSearchCache[[]SearchHit](ytMusicCacheTTL, searchCacheLimit),
 	}
 
 	if cfg == nil {
@@ -412,97 +413,44 @@ func (r *Resolver) streamResults(ctx context.Context, query string, resultCh cha
 		}()
 	}
 
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		r.streamVideoResults(ctx, query, resultCh)
-	}()
-
+	r.streamVideoResults(ctx, query, resultCh)
 	wg.Wait()
 }
 
 func (r *Resolver) streamVideoResults(ctx context.Context, query string, resultCh chan<- SearchBatch) {
+	emit := func(bucket SearchBucket, hits []SearchHit, complete bool) {
+		emitSearchBatch(ctx, resultCh, SearchBatch{Intent: SearchIntentResults, Bucket: bucket, Hits: hits, Complete: complete})
+	}
 	if !shouldSearchRemote(query) {
-		emitSearchBatch(ctx, resultCh, SearchBatch{
-			Intent:   SearchIntentResults,
-			Bucket:   SearchBucketYouTube,
-			Complete: true,
-			Hits:     []SearchHit{},
-		})
-		emitSearchBatch(ctx, resultCh, SearchBatch{
-			Intent:   SearchIntentResults,
-			Bucket:   SearchBucketYTMusic,
-			Complete: true,
-			Hits:     []SearchHit{},
-		})
+		emit(SearchBucketYouTube, nil, true)
+		emit(SearchBucketYTMusic, nil, true)
 		return
 	}
 
-	type providerResult struct {
-		tracks []Track
-		hits   []SearchHit
-	}
-
-	youtubeCh := make(chan providerResult, 1)
-	ytMusicCh := make(chan providerResult, 1)
-
-	go func() {
-		tracks, _ := r.loadYouTubeTracks(ctx, query)
-		youtubeCh <- providerResult{tracks: tracks}
-	}()
-
-	go func() {
-		hits, _ := r.loadYTMusicHits(ctx, query)
-		ytMusicCh <- providerResult{hits: hits}
-	}()
-
-	var (
-		youtubeTracks []Track
-		ytMusicHits   []SearchHit
-		youtubeReady  bool
-		ytMusicReady  bool
-	)
-
-	for !youtubeReady || !ytMusicReady {
-		select {
-		case <-ctx.Done():
-			return
-		case result := <-youtubeCh:
-			youtubeReady = true
-			if len(result.tracks) > 0 {
-				youtubeTracks = trimTracks(result.tracks, resultsTrackLimit)
-			}
-			if len(youtubeTracks) > 0 && !ytMusicReady {
-				emitSearchBatch(ctx, resultCh, SearchBatch{
-					Intent:   SearchIntentResults,
-					Bucket:   SearchBucketYouTube,
-					Complete: false,
-					Hits:     searchHitsFromTracks(youtubeTracks),
-				})
-			}
-		case result := <-ytMusicCh:
-			ytMusicReady = true
-			if len(result.hits) > 0 {
-				ytMusicHits = trimSearchHits(result.hits, resultsTrackLimit)
-			}
+	preview := func(bucket SearchBucket) []Track {
+		tracks, _ := r.loadVideoTracks(ctx, query, bucket)
+		if hits := searchHitsFromTracks(tracks); len(hits) > 0 {
+			emit(bucket, hits[:min(len(hits), resultsTrackLimit)], false)
 		}
+		return tracks
 	}
+	var youtube, songs []Track
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		youtube = preview(SearchBucketYouTube)
+	}()
+	go func() {
+		defer wg.Done()
+		songs = preview(SearchBucketYTMusic)
+	}()
+	albums, _ := r.loadYTMusicAlbums(ctx, query)
+	wg.Wait()
 
-	ytMusicTracks := tracksFromSearchHits(ytMusicHits)
-	mergedYouTube, uniqueYTMusic := mergeTrackSources(youtubeTracks, ytMusicTracks)
-	ytMusicFinal := mergeYTMusicHitsWithTracks(ytMusicHits, uniqueYTMusic)
-	emitSearchBatch(ctx, resultCh, SearchBatch{
-		Intent:   SearchIntentResults,
-		Bucket:   SearchBucketYouTube,
-		Complete: true,
-		Hits:     searchHitsFromTracks(trimTracks(mergedYouTube, resultsTrackLimit)),
-	})
-	emitSearchBatch(ctx, resultCh, SearchBatch{
-		Intent:   SearchIntentResults,
-		Bucket:   SearchBucketYTMusic,
-		Complete: true,
-		Hits:     trimSearchHits(ytMusicFinal, resultsTrackLimit),
-	})
+	videos, music := mergeVideoSearchResults(youtube, songs, albums)
+	emit(SearchBucketYouTube, videos, true)
+	emit(SearchBucketYTMusic, music, true)
 }
 
 func (r *Resolver) loadSuggestions(ctx context.Context, query string) ([]string, error) {
@@ -568,135 +516,57 @@ func (r *Resolver) loadExternalHits(ctx context.Context, query string) ([]Search
 	})
 }
 
-func (r *Resolver) loadYouTubeTracks(ctx context.Context, query string) ([]Track, error) {
-	return r.youtubeCache.GetOrLoad(ctx, query, func(ctx context.Context) ([]Track, error) {
-		tCtx, cancel := context.WithTimeout(ctx, videoSearchTimeout)
+func (r *Resolver) loadVideoTracks(ctx context.Context, query string, bucket SearchBucket) ([]Track, error) {
+	var cache *searchCache[[]Track]
+	var target string
+	if bucket == SearchBucketYTMusic {
+		cache, target = r.ytMusicSongCache, "https://music.youtube.com/search?q="+url.QueryEscape(query)+"#songs"
+	} else {
+		cache, target = r.youtubeCache, fmt.Sprintf("ytsearch%d:%s", providerSearchLimit, query)
+	}
+	return cache.GetOrLoad(ctx, query, func(ctx context.Context) ([]Track, error) {
+		ctx, cancel := context.WithTimeout(ctx, videoSearchTimeout)
 		defer cancel()
-		tracks, err := r.searchYouTube(tCtx, query)
+		out, err := r.flatSearch(ctx, target, providerSearchLimit)
 		if err != nil {
 			return nil, err
 		}
-		return rankTracks(query, dedupeTracks(tracks, providerSearchLimit), providerSearchLimit), nil
-	})
-}
-
-func (r *Resolver) loadYTMusicHits(ctx context.Context, query string) ([]SearchHit, error) {
-	return r.ytMusicCache.GetOrLoad(ctx, query, func(ctx context.Context) ([]SearchHit, error) {
-		tCtx, cancel := context.WithTimeout(ctx, videoSearchTimeout)
-		defer cancel()
-
-		albumCtx, cancelAlbums := context.WithCancel(tCtx)
-		defer cancelAlbums()
-
-		type albumResult struct {
-			hits []SearchHit
+		tracks, err := parseLines(out)
+		if isNoTracksError(err) {
+			return nil, nil
 		}
-		albumCh := make(chan albumResult, 1)
-		go func() {
-			hits, err := r.searchMusicAlbumHits(albumCtx, query)
-			if err != nil {
-				albumCh <- albumResult{}
-				return
-			}
-			albumCh <- albumResult{hits: hits}
-		}()
-
-		tracks, err := r.searchMusic(tCtx, query)
 		if err != nil {
 			return nil, err
 		}
-		tracks = rankTracks(query, dedupeTracks(tracks, providerSearchLimit), providerSearchLimit)
-		target := min(resultsTrackLimit, len(tracks))
-		complete := r.completeVisibleVideoTracks(tCtx, tracks, target)
-		trackErr := error(nil)
-		if len(complete) < target {
-			trackErr = fmt.Errorf("yt-dlp music metadata incomplete")
-		}
-
-		albums := []SearchHit{}
-		select {
-		case result := <-albumCh:
-			albums = result.hits
-		case <-time.After(ytMusicAlbumReadyGrace):
-			cancelAlbums()
-		case <-tCtx.Done():
-			cancelAlbums()
-		}
-
-		hits := append([]SearchHit{}, albums...)
-		hits = append(hits, searchHitsFromTracks(complete)...)
-		hits = trimSearchHits(dedupeSearchHits(hits, providerSearchLimit), resultsTrackLimit)
-		return hits, trackErr
+		return rankVideoTracks(query, string(bucket), tracks), nil
 	})
 }
 
-func (r *Resolver) searchYouTube(ctx context.Context, query string) ([]Track, error) {
-	searchKey := fmt.Sprintf("ytsearch%d:%s", providerSearchLimit, query)
-	args := []string{"--dump-json", "--flat-playlist", "--no-download", "--no-warnings", "--", searchKey}
+func (r *Resolver) loadYTMusicAlbums(ctx context.Context, query string) ([]SearchHit, error) {
+	return r.ytMusicAlbumCache.GetOrLoad(ctx, query, func(ctx context.Context) ([]SearchHit, error) {
+		tCtx, cancel := context.WithTimeout(ctx, videoSearchTimeout)
+		defer cancel()
+		return r.searchMusicAlbumHits(tCtx, query)
+	})
+}
 
-	cmd := exec.CommandContext(ctx, r.cfg.ShimPath(), args...)
-	out, err := cmd.Output()
+func (r *Resolver) flatSearch(ctx context.Context, target string, limit int) ([]byte, error) {
+	out, err := exec.CommandContext(ctx, r.cfg.ShimPath(), "--dump-json", "--flat-playlist", "--no-download",
+		"--no-warnings", "--playlist-end", strconv.Itoa(limit), "--", target).Output()
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, fmt.Errorf("yt-dlp failed: %w", err)
+		return nil, fmt.Errorf("yt-dlp search: %w", err)
 	}
-
-	tracks, err := parseLines(out)
-	if err != nil {
-		if isNoTracksError(err) {
-			return []Track{}, nil
-		}
-		return nil, err
-	}
-	for i := range tracks {
-		tracks[i].Source = SourceYouTube
-	}
-	return tracks, nil
-}
-
-func (r *Resolver) searchMusic(ctx context.Context, query string) ([]Track, error) {
-	musicURL := "https://music.youtube.com/search?q=" + url.QueryEscape(query) + "#songs"
-	args := []string{"--dump-json", "--flat-playlist", "--no-download", "--no-warnings"}
-	args = append(args, "--playlist-end", fmt.Sprintf("%d", providerSearchLimit))
-	args = append(args, "--", musicURL)
-
-	cmd := exec.CommandContext(ctx, r.cfg.ShimPath(), args...)
-	out, err := cmd.Output()
-	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, fmt.Errorf("yt-dlp music search failed: %w", err)
-	}
-
-	tracks, err := parseLines(out)
-	if err != nil {
-		if isNoTracksError(err) {
-			return []Track{}, nil
-		}
-		return nil, err
-	}
-	for i := range tracks {
-		tracks[i].Source = SourceYTMusic
-	}
-	return tracks, nil
+	return out, nil
 }
 
 func (r *Resolver) searchMusicAlbumHits(ctx context.Context, query string) ([]SearchHit, error) {
 	musicURL := "https://music.youtube.com/search?q=" + url.QueryEscape(query) + "#albums"
-	args := []string{"--dump-json", "--flat-playlist", "--no-download", "--no-warnings"}
-	args = append(args, "--playlist-end", fmt.Sprintf("%d", ytMusicAlbumSearchLimit))
-	args = append(args, "--", musicURL)
-
-	cmd := exec.CommandContext(ctx, r.cfg.ShimPath(), args...)
-	out, err := cmd.Output()
+	out, err := r.flatSearch(ctx, musicURL, ytMusicAlbumSearchLimit)
 	if err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, fmt.Errorf("yt-dlp music album search failed: %w", err)
+		return nil, err
 	}
 
 	seeds, err := parseAlbumSearchLines(out)
@@ -720,7 +590,7 @@ func (r *Resolver) searchMusicAlbumHits(ctx context.Context, query string) ([]Se
 			hits = append(hits, hit)
 		}
 	}
-	return hits, nil
+	return hits, ctx.Err()
 }
 
 func (r *Resolver) Resolve(ctx context.Context, rawURL string) ([]Track, error) {
@@ -927,19 +797,6 @@ admit:
 	wg.Wait()
 }
 
-func (r *Resolver) completeVisibleVideoTracks(ctx context.Context, tracks []Track, limit int) []Track {
-	complete := make([]Track, 0, min(limit, len(tracks)))
-	for start := 0; start < len(tracks) && len(complete) < limit; {
-		missing := limit - len(complete)
-		end := min(start+missing, len(tracks))
-		batch := tracks[start:end]
-		r.hydrateVideoTracks(ctx, batch)
-		complete = append(complete, completeVideoTracks(batch)...)
-		start = end
-	}
-	return complete
-}
-
 func (r *Resolver) fetchVideoMetadata(ctx context.Context, rawURL string) (Track, error) {
 	args := []string{"--dump-json", "--no-playlist", "--no-download", "--no-warnings", "--", rawURL}
 	cmd := exec.CommandContext(ctx, r.cfg.ShimPath(), args...)
@@ -975,7 +832,7 @@ func searchHitsFromTracks(tracks []Track) []SearchHit {
 }
 
 func searchHitFromTrack(track Track) SearchHit {
-	if (track.Source == SourceYouTube || track.Source == SourceYTMusic) && !hasVideoDisplayMetadata(track) {
+	if track.Source == SourceYouTube && !hasVideoDisplayMetadata(track) {
 		return SearchHit{}
 	}
 	queueURL := track.PlayableURL()
@@ -1020,37 +877,6 @@ func trackHitsOnly(hits []SearchHit) []SearchHit {
 		}
 	}
 	return out
-}
-
-func tracksFromSearchHits(hits []SearchHit) []Track {
-	tracks := make([]Track, 0, len(hits))
-	for _, hit := range hits {
-		if hit.Kind != SearchHitKindTrack {
-			continue
-		}
-		tracks = append(tracks, Track{
-			ID:         hit.ID,
-			Title:      hit.Title,
-			Artist:     hit.Artist,
-			Duration:   hit.Duration,
-			Uploader:   hit.Artist,
-			Thumbnail:  hit.Thumbnail,
-			WebpageURL: hit.WebpageURL,
-			Source:     hit.Source,
-		})
-	}
-	return tracks
-}
-
-func mergeYTMusicHitsWithTracks(original []SearchHit, tracks []Track) []SearchHit {
-	hits := make([]SearchHit, 0, len(original)+len(tracks))
-	for _, hit := range original {
-		if hit.Kind == SearchHitKindAlbum {
-			hits = append(hits, hit)
-		}
-	}
-	hits = append(hits, searchHitsFromTracks(tracks)...)
-	return hits
 }
 
 func hasVideoDisplayMetadata(track Track) bool {
@@ -1098,26 +924,6 @@ func dedupeSuggestions(items []string) []string {
 	return out
 }
 
-func dedupeTracks(tracks []Track, limit int) []Track {
-	seen := make(map[string]struct{}, len(tracks))
-	out := make([]Track, 0, min(limit, len(tracks)))
-	for _, track := range tracks {
-		key := trackDedupKey(track)
-		if key == "" {
-			continue
-		}
-		if _, ok := seen[key]; ok {
-			continue
-		}
-		seen[key] = struct{}{}
-		out = append(out, track)
-		if len(out) >= limit {
-			break
-		}
-	}
-	return out
-}
-
 func dedupeSearchHits(hits []SearchHit, limit int) []SearchHit {
 	seen := make(map[string]struct{}, len(hits))
 	out := make([]SearchHit, 0, min(limit, len(hits)))
@@ -1157,16 +963,6 @@ func searchHitDedupKey(hit SearchHit) string {
 	return ""
 }
 
-func trackDedupKey(track Track) string {
-	if track.ID != "" {
-		return track.Source + "|id|" + track.ID
-	}
-	if track.WebpageURL != "" {
-		return track.Source + "|url|" + track.WebpageURL
-	}
-	return ""
-}
-
 func trimSearchHits(hits []SearchHit, limit int) []SearchHit {
 	if len(hits) <= limit {
 		return append([]SearchHit(nil), hits...)
@@ -1174,38 +970,31 @@ func trimSearchHits(hits []SearchHit, limit int) []SearchHit {
 	return append([]SearchHit(nil), hits[:limit]...)
 }
 
-func rankTracks(query string, tracks []Track, limit int) []Track {
-	type rankedTrack struct {
+func rankVideoTracks(query, source string, tracks []Track) []Track {
+	type candidate struct {
 		track Track
 		score int
-		index int
 	}
-
 	tokens := strings.Fields(query)
-	ranked := make([]rankedTrack, 0, len(tracks))
-	for idx, track := range tracks {
-		ranked = append(ranked, rankedTrack{
-			track: track,
-			score: trackRelevanceScore(query, tokens, track),
-			index: idx,
-		})
-	}
-
-	sort.SliceStable(ranked, func(i, j int) bool {
-		if ranked[i].score == ranked[j].score {
-			return ranked[i].index < ranked[j].index
+	seen := make(map[string]bool)
+	ranked := make([]candidate, 0, min(len(tracks), providerSearchLimit))
+	for _, track := range tracks {
+		id, ok := youtubeVideoID(track.WebpageURL)
+		if !ok || seen[id] || (track.ID != "" && track.ID != id) || strings.TrimSpace(track.Title) == "" {
+			continue
 		}
-		return ranked[i].score > ranked[j].score
-	})
-
-	out := make([]Track, 0, min(limit, len(ranked)))
-	for _, item := range ranked {
-		out = append(out, item.track)
-		if len(out) >= limit {
+		seen[id] = true
+		track.ID, track.Source = id, source
+		ranked = append(ranked, candidate{track, trackRelevanceScore(query, tokens, track)})
+		if len(ranked) == providerSearchLimit {
 			break
 		}
 	}
-	return out
+	sort.SliceStable(ranked, func(i, j int) bool { return ranked[i].score > ranked[j].score })
+	for i, item := range ranked {
+		tracks[i] = item.track
+	}
+	return tracks[:len(ranked)]
 }
 
 func trackRelevanceScore(query string, tokens []string, track Track) int {
@@ -1250,35 +1039,39 @@ func trackRelevanceScore(query string, tokens []string, track Track) int {
 	return score
 }
 
-func mergeTrackSources(youtubeTracks []Track, ytMusicTracks []Track) ([]Track, []Track) {
-	if len(youtubeTracks) == 0 {
-		return []Track{}, trimTracks(ytMusicTracks, resultsTrackLimit)
+func mergeVideoSearchResults(youtube, songs []Track, albums []SearchHit) ([]SearchHit, []SearchHit) {
+	byID := make(map[string]Track, len(songs))
+	for _, song := range songs {
+		byID[song.ID] = song
 	}
 
-	mergedYouTube := append([]Track(nil), youtubeTracks...)
-	youtubeIndex := make(map[string]int, len(mergedYouTube))
-	for idx, track := range mergedYouTube {
-		if track.ID != "" {
-			youtubeIndex[track.ID] = idx
+	var videos []SearchHit
+	for _, track := range youtube {
+		if song, ok := byID[track.ID]; ok {
+			track = mergeTrackMetadata(track, song)
+		}
+		if hit := searchHitFromTrack(track); hit.Source != "" {
+			videos = append(videos, hit)
+			delete(byID, track.ID) // Only deduplicate against visible YouTube rows.
+			if len(videos) == resultsTrackLimit {
+				break
+			}
 		}
 	}
 
-	uniqueYTMusic := make([]Track, 0, len(ytMusicTracks))
-	for _, track := range ytMusicTracks {
-		if idx, ok := youtubeIndex[track.ID]; ok && track.ID != "" {
-			mergedYouTube[idx] = mergeTrackMetadata(mergedYouTube[idx], track)
-			continue
+	music := dedupeSearchHits(albums, resultsTrackLimit)
+	for _, song := range songs {
+		if len(music) == resultsTrackLimit {
+			break
 		}
-		uniqueYTMusic = append(uniqueYTMusic, track)
+		if _, ok := byID[song.ID]; ok {
+			music = append(music, searchHitFromTrack(song))
+		}
 	}
-
-	return mergedYouTube, uniqueYTMusic
+	return videos, music
 }
 
 func mergeTrackMetadata(primary Track, secondary Track) Track {
-	if primary.Title == "" && secondary.Title != "" {
-		primary.Title = secondary.Title
-	}
 	if secondary.Artist != "" && (primary.Artist == "" || primary.Artist == primary.Uploader) {
 		primary.Artist = secondary.Artist
 	}
@@ -1288,17 +1081,7 @@ func mergeTrackMetadata(primary Track, secondary Track) Track {
 	if secondary.Thumbnail != "" {
 		primary.Thumbnail = secondary.Thumbnail
 	}
-	if primary.Uploader == "" && secondary.Uploader != "" {
-		primary.Uploader = secondary.Uploader
-	}
 	return primary
-}
-
-func trimTracks(tracks []Track, limit int) []Track {
-	if len(tracks) <= limit {
-		return append([]Track(nil), tracks...)
-	}
-	return append([]Track(nil), tracks[:limit]...)
 }
 
 func normalizeSearchQuery(raw string) string {

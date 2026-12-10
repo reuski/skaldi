@@ -342,82 +342,60 @@ func TestSearchResultsEmitFixedBucketsAndMergeYTMusic(t *testing.T) {
 	}
 }
 
-func TestLoadYTMusicHitsAddsEnrichedAlbumsFirst(t *testing.T) {
-	r := newResolverWithYTMusicAlbumFixture(t, "good")
-
-	hits, err := r.loadYTMusicHits(context.Background(), "test song")
-	if err != nil {
-		t.Fatalf("loadYTMusicHits failed: %v", err)
-	}
-	if len(hits) < 3 {
-		t.Fatalf("hits = %d, want album plus tracks", len(hits))
-	}
-	if hits[0].Kind != SearchHitKindAlbum {
-		t.Fatalf("first kind = %q, want album", hits[0].Kind)
-	}
-	if hits[0].Title != "Fixture Album" || hits[0].Artist != "Fixture Artist" {
-		t.Fatalf("album = %q / %q", hits[0].Title, hits[0].Artist)
-	}
-	if hits[0].TrackCount != 2 {
-		t.Fatalf("track_count = %d, want 2", hits[0].TrackCount)
-	}
-	if hits[1].Kind != SearchHitKindTrack {
-		t.Fatalf("second kind = %q, want track", hits[1].Kind)
+func TestSearchKeepsSongsWhenAlbumsUnavailable(t *testing.T) {
+	for _, mode := range []string{"incomplete", "fail"} {
+		t.Run(mode, func(t *testing.T) {
+			r := newResolverWithYTMusicAlbumFixture(t, mode)
+			ch, err := r.Search(t.Context(), "test song", SearchIntentResults)
+			if err != nil {
+				t.Fatal(err)
+			}
+			hits := lastBatchForBucket(collectSearchBatches(t, ch), SearchBucketYTMusic).Hits
+			if len(hits) != 2 || hits[0].ID != "music-1" || hits[1].ID != "music-2" {
+				t.Fatalf("expected only songs, got %+v", hits)
+			}
+		})
 	}
 }
 
-func TestLoadYTMusicHitsDiscardsIncompleteAlbumRows(t *testing.T) {
-	r := newResolverWithYTMusicAlbumFixture(t, "incomplete")
-
-	hits, err := r.loadYTMusicHits(context.Background(), "test song")
+func TestSearchStreamsQueueableSongsBeforeOtherVideoResults(t *testing.T) {
+	r := newResolverWithYTMusicAlbumFixture(t, "sparse")
+	ch, err := r.Search(t.Context(), "sparse song", SearchIntentResults)
 	if err != nil {
-		t.Fatalf("loadYTMusicHits failed: %v", err)
+		t.Fatal(err)
 	}
-	for _, hit := range hits {
-		if hit.Kind == SearchHitKindAlbum {
-			t.Fatalf("unexpected album hit: %#v", hit)
+	preview := <-ch
+	if preview.Bucket != SearchBucketYTMusic || preview.Complete || len(preview.Hits) != resultsTrackLimit {
+		t.Fatalf("unexpected preview: %+v", preview)
+	}
+	for i, hit := range preview.Hits {
+		if hit.ID != fmt.Sprintf("sparse-%d", i+1) || hit.Artist != "" || hit.Duration != 0 {
+			t.Fatalf("unexpected flat song: %+v", hit)
+		}
+		if _, err := QueueableTrackFromHit(hit); err != nil {
+			t.Fatalf("unqueueable preview: %v", err)
 		}
 	}
-	if len(hits) != 2 {
-		t.Fatalf("track hits = %d, want 2", len(hits))
+	if err := os.WriteFile(filepath.Join(r.cfg.CacheDir, "release"), nil, 0600); err != nil {
+		t.Fatal(err)
 	}
-}
 
-func TestLoadYTMusicHitsKeepsTracksWhenAlbumEnrichmentFails(t *testing.T) {
-	r := newResolverWithYTMusicAlbumFixture(t, "fail")
-
-	hits, err := r.loadYTMusicHits(context.Background(), "test song")
-	if err != nil {
-		t.Fatalf("loadYTMusicHits failed: %v", err)
+	final := lastBatchForBucket(collectSearchBatches(t, ch), SearchBucketYTMusic)
+	if !final.Complete || len(final.Hits) != resultsTrackLimit || final.Hits[0].Kind != SearchHitKindAlbum {
+		t.Fatalf("unexpected final music results: %+v", final)
 	}
-	if len(hits) != 2 {
-		t.Fatalf("hits = %d, want original tracks", len(hits))
+	album := final.Hits[0]
+	if album.Title != "Fixture Album" || album.Artist != "Fixture Artist" || album.TrackCount != 2 {
+		t.Fatalf("unexpected album metadata: %+v", album)
 	}
-	if hits[0].ID != "music-1" || hits[1].ID != "music-2" {
-		t.Fatalf("track ids = %#v", hits)
-	}
-}
-
-func TestLoadYTMusicHitsBackfillsIncompleteVisibleRows(t *testing.T) {
-	r := newResolverWithYTMusicAlbumFixture(t, "backfill")
-
-	hits, err := r.loadYTMusicHits(context.Background(), "backfill song")
-	if err != nil {
-		t.Fatalf("loadYTMusicHits failed: %v", err)
-	}
-	if len(hits) != resultsTrackLimit {
-		t.Fatalf("hits = %d, want %d", len(hits), resultsTrackLimit)
-	}
-	for _, hit := range hits {
-		if strings.HasPrefix(hit.ID, "missing-") {
-			t.Fatalf("incomplete hit survived: %#v", hit)
-		}
-		if hit.Thumbnail == "" {
-			t.Fatalf("thumbnail missing for %#v", hit)
+	// Only the first three songs have visible YouTube matches.
+	for i, hit := range final.Hits[1:] {
+		if hit.ID != fmt.Sprintf("sparse-%d", i+4) {
+			t.Fatalf("unexpected final song: %+v", hit)
 		}
 	}
-	if hits[len(hits)-1].ID != "complete-8" {
-		t.Fatalf("last hit id = %q, want complete-8", hits[len(hits)-1].ID)
+	if _, err := os.Stat(filepath.Join(r.cfg.CacheDir, "watch.log")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unexpected per-song fetch (stat: %v)", err)
 	}
 }
 
@@ -499,10 +477,8 @@ case "$last" in
     printf '%s\n' '{"id":"shared-1","title":"Test Song","uploader":"Loose Channel","duration":201,"thumbnail":"https://img.example/shared-1-youtube.jpg","webpage_url":"https://www.youtube.com/watch?v=shared-1","ie_key":"Youtube"}'
     ;;
   https://music.youtube.com/search\?q=*#songs)
-    sleep 0.05
     printf '%s\n' '{"id":"shared-1","title":"Test Song","artist":"Precise Artist, Guest Artist","duration":201,"thumbnail":"https://img.example/shared-1.jpg","webpage_url":"https://music.youtube.com/watch?v=shared-1","ie_key":"Youtube"}'
     printf '%s\n' '{"id":"music-only-2","title":"Other Song","artist":"Other Artist, Guest Artist","duration":202,"thumbnail":"https://img.example/music-only-2.jpg","webpage_url":"https://music.youtube.com/watch?v=music-only-2","ie_key":"Youtube"}'
-    printf '%s\n' '{"id":"incomplete-3","title":"Missing Metadata","webpage_url":"https://music.youtube.com/watch?v=incomplete-3","ie_key":"Youtube"}'
     ;;
   https://music.youtube.com/search\?q=*#albums)
     ;;
@@ -517,29 +493,40 @@ func newResolverWithYTMusicAlbumFixture(t *testing.T, mode string) *Resolver {
 	writeExecutable(t, r.cfg.ShimPath(), `#!/bin/sh
 last=""
 flat=0
-limit=""
-prev=""
+limit=0
 for arg in "$@"; do
-  if [ "$prev" = "--playlist-end" ]; then
+  if [ "$last" = "--playlist-end" ]; then
     limit="$arg"
   fi
   if [ "$arg" = "--flat-playlist" ]; then
     flat=1
   fi
-  prev="$arg"
   last="$arg"
 done
+if [ "`+mode+`" = sparse ]; then
+  case "$last" in ytsearch*|*#albums)
+    while [ ! -f '`+filepath.Join(r.cfg.CacheDir, "release")+`' ]; do sleep 0.02; done ;;
+  esac
+fi
 case "$last" in
+  ytsearch*)
+    if [ "`+mode+`" = sparse ]; then
+      for i in 1 2 3; do
+        printf '{"id":"sparse-%s","title":"Video","artist":"Artist","duration":180,"ie_key":"Youtube"}\n' "$i"
+      done
+      printf '%s\n' '{"id":"sparse-4","title":"Video","ie_key":"Youtube"}'
+    fi
+    ;;
+  *watch\?v=*)
+    touch '`+filepath.Join(r.cfg.CacheDir, "watch.log")+`'
+    ;;
   https://music.youtube.com/search\?q=*#songs)
     case "`+mode+`" in
-      backfill)
-        [ "$limit" = "12" ] || exit 9
-        printf '%s\n' '{"id":"missing-1","title":"Backfill Song","artist":"Fixture Artist","webpage_url":"https://music.youtube.com/watch?v=missing-1","ie_key":"Youtube"}'
-        printf '%s\n' '{"id":"missing-2","title":"Backfill Song","artist":"Fixture Artist","webpage_url":"https://music.youtube.com/watch?v=missing-2","ie_key":"Youtube"}'
+      sparse)
+        printf '%s\n' '{"id":"mismatch","title":"Sparse Song","webpage_url":"https://music.youtube.com/watch?v=other"}'
         i=1
-        while [ "$i" -le 8 ]; do
-          duration=$((180 + i))
-          printf '{"id":"complete-%s","title":"Backfill Song %s","artist":"Fixture Artist","duration":%s,"thumbnail":"https://img.example/complete-%s.jpg","webpage_url":"https://music.youtube.com/watch?v=complete-%s","ie_key":"Youtube"}\n' "$i" "$i" "$duration" "$i" "$i"
+        while [ "$i" -lt "$limit" ]; do
+          printf '{"id":"sparse-%s","title":"Sparse Song %s","webpage_url":"https://music.youtube.com/watch?v=sparse-%s","ie_key":"Youtube"}\n' "$i" "$i" "$i"
           i=$((i + 1))
         done
         ;;
@@ -556,9 +543,6 @@ case "$last" in
         ;;
       incomplete)
         printf '%s\n' '{"id":"album-good","webpage_url":"https://music.youtube.com/browse/album-good","ie_key":"YoutubeTab"}'
-        ;;
-      backfill)
-        :
         ;;
       *)
         printf '%s\n' '{"id":"album-good","title":"Fixture Album","artist":"Fixture Artist","thumbnail":"https://img.example/album.jpg","webpage_url":"https://music.youtube.com/browse/album-good","ie_key":"YoutubeTab"}'
