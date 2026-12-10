@@ -19,6 +19,9 @@ import (
 
 const repo = "reuski/skaldi"
 
+// Release builds with a different minimum OS must keep their asset on update.
+var assetSuffix string
+
 var httpClient = &http.Client{Timeout: 30 * time.Second}
 
 func Run(current string, log *slog.Logger) error {
@@ -42,7 +45,7 @@ func apply(latest string, log *slog.Logger) error {
 		return err
 	}
 
-	asset := fmt.Sprintf("skaldi-%s-%s", runtime.GOOS, runtime.GOARCH)
+	asset := fmt.Sprintf("skaldi-%s-%s%s", runtime.GOOS, runtime.GOARCH, assetSuffix)
 	url := fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", repo, latest, asset)
 	log.Info("Downloading update", "version", latest, "asset", asset)
 

@@ -16,7 +16,7 @@ func TestLoadState_NotExists(t *testing.T) {
 		t.Fatalf("LoadState on non-existent file should return empty state: %v", err)
 	}
 
-	if state.Bun != "" || state.YtDlp != "" {
+	if state.Deno != "" || state.YtDlp != "" {
 		t.Error("Expected empty state for non-existent file")
 	}
 }
@@ -26,7 +26,7 @@ func TestLoadState_ValidJSON(t *testing.T) {
 	statePath := filepath.Join(tmpDir, "versions.json")
 
 	jsonData := `{
-  "bun": "1.1.0",
+  "deno": "1.1.0",
   "yt-dlp": "2024.01.01"
 }`
 	if err := os.WriteFile(statePath, []byte(jsonData), 0o644); err != nil {
@@ -38,8 +38,8 @@ func TestLoadState_ValidJSON(t *testing.T) {
 		t.Fatalf("LoadState failed: %v", err)
 	}
 
-	if state.Bun != "1.1.0" {
-		t.Errorf("Bun = %q, want %q", state.Bun, "1.1.0")
+	if state.Deno != "1.1.0" {
+		t.Errorf("Deno = %q, want %q", state.Deno, "1.1.0")
 	}
 
 	if state.YtDlp != "2024.01.01" {
@@ -65,7 +65,7 @@ func TestSaveState(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	state := &State{
-		Bun:   "1.1.10",
+		Deno:  "1.1.10",
 		YtDlp: "2024.02.15",
 	}
 
@@ -88,8 +88,8 @@ func TestSaveState(t *testing.T) {
 		t.Fatalf("LoadState after save failed: %v", err)
 	}
 
-	if loaded.Bun != state.Bun {
-		t.Errorf("Loaded Bun = %q, want %q", loaded.Bun, state.Bun)
+	if loaded.Deno != state.Deno {
+		t.Errorf("Loaded Deno = %q, want %q", loaded.Deno, state.Deno)
 	}
 
 	if loaded.YtDlp != state.YtDlp {
@@ -111,7 +111,7 @@ func TestSaveState_EmptyState(t *testing.T) {
 		t.Fatalf("LoadState after save failed: %v", err)
 	}
 
-	if loaded.Bun != "" || loaded.YtDlp != "" {
+	if loaded.Deno != "" || loaded.YtDlp != "" {
 		t.Error("Empty state should load as empty values")
 	}
 }
@@ -126,14 +126,14 @@ func TestState_RoundTrip(t *testing.T) {
 		{
 			name: "full",
 			state: State{
-				Bun:   "1.0.0",
+				Deno:  "1.0.0",
 				YtDlp: "2024.01.01",
 			},
 		},
 		{
 			name: "partial",
 			state: State{
-				Bun: "0.5.0",
+				Deno: "0.5.0",
 			},
 		},
 		{
@@ -159,8 +159,8 @@ func TestState_RoundTrip(t *testing.T) {
 				t.Fatalf("LoadState failed: %v", err)
 			}
 
-			if loaded.Bun != tc.state.Bun {
-				t.Errorf("Bun mismatch: got %q, want %q", loaded.Bun, tc.state.Bun)
+			if loaded.Deno != tc.state.Deno {
+				t.Errorf("Deno mismatch: got %q, want %q", loaded.Deno, tc.state.Deno)
 			}
 
 			if loaded.YtDlp != tc.state.YtDlp {

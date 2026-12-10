@@ -12,7 +12,7 @@ Network jukebox. Single Go binary, embedded web UI.
 
 ## Stack
 
-**Backend** — Go 1.26, stdlib only.
+**Backend** — Go 1.27, stdlib only.
 - `net/http`, `log/slog`, `os/exec`.
 - Channels for state mutation; `sync.RWMutex` for shared reads.
 - `context.Context` on every long-running operation.
@@ -23,7 +23,7 @@ Network jukebox. Single Go binary, embedded web UI.
 
 **Managed runtime deps** (provisioned to `~/.cache/skaldi/bin/`)
 - `yt-dlp` — media resolver.
-- `bun` — JS runtime for yt-dlp signature/nsig challenges.
+- `bun` — latest release for yt-dlp signature/nsig challenges. Only the macOS 11 Intel build uses pinned Deno instead.
 
 **System deps** (from `PATH`)
 - `mpv`, `ffmpeg`, `avahi` (Linux mDNS).
@@ -37,14 +37,14 @@ Network jukebox. Single Go binary, embedded web UI.
 | Provision | `SKALDI_PROVISION=0` | `provision: false` | on |
 | Subsonic password | — | `opensubsonic.token_file` | — |
 
-`SKALDI_PROVISION=0` skips downloads; resolves `yt-dlp`/`bun` from `PATH` and writes the shim against them. Used by the Nix package (`flake.nix`, `nix/`).
+`SKALDI_PROVISION=0` skips downloads; resolves `yt-dlp`/`bun` (`deno` instead of `bun` on legacy macOS) from `PATH` and writes the shim against them. Used by the Nix package (`flake.nix`, `nix/`).
 
 ## Structure
 
 ```
 cmd/skaldi/main.go
 internal/
-    bootstrap/   # provisioning (yt-dlp, bun), config
+    bootstrap/   # provisioning (yt-dlp, JS runtime), config
     discovery/   # mDNS registration
     history/     # per-session JSONL playback logs
     player/      # mpv process & IPC

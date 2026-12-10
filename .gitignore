@@ -1,6 +1,7 @@
 /skaldi
 /.cache/
 /bin/
+/dist/
 /.direnv/
 .envrc.local
 !/.envrc

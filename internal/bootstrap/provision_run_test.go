@@ -101,7 +101,7 @@ func (h *provisionHarness) installYtDlp(t *testing.T, body string) {
 
 func (h *provisionHarness) installBun(t *testing.T, body string) {
 	t.Helper()
-	writeExecutable(t, h.cfg.BunPath(), shellScript(body))
+	writeExecutable(t, h.cfg.JSRuntimePath(), shellScript(body))
 }
 
 func (h *provisionHarness) state(t *testing.T) State {
@@ -124,7 +124,7 @@ func (h *provisionHarness) readFile(t *testing.T, path string) string {
 
 func (h *provisionHarness) assertShim(t *testing.T) {
 	t.Helper()
-	want := shimContent(h.cfg.YtDlpPath(), h.cfg.BunPath())
+	want := shimContent(h.cfg.YtDlpPath(), h.cfg.JSRuntimePath())
 	if got := h.readFile(t, h.cfg.ShimPath()); got != want {
 		t.Errorf("shim = %q, want %q", got, want)
 	}
@@ -137,7 +137,7 @@ func (h *provisionHarness) assertNoStagedCandidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".bun-candidate-") {
+		if strings.HasPrefix(entry.Name(), ".js-runtime-candidate-") {
 			t.Errorf("staged bun candidate left behind: %s", entry.Name())
 		}
 	}
@@ -169,14 +169,11 @@ func TestRunProvisionDisabledSkipsUpstreamAndGeneratesShim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := h.readFile(t, h.cfg.ShimPath()), shimContent(ytDlpPath, h.cfg.BunPath()); got != want {
+	if got, want := h.readFile(t, h.cfg.ShimPath()), shimContent(ytDlpPath, bunPath); got != want {
 		t.Errorf("shim = %q, want %q", got, want)
 	}
-	if got, want := h.readFile(t, h.cfg.BunPath()), toolShimContent(bunPath); got != want {
-		t.Errorf("bun shim = %q, want %q", got, want)
-	}
-	if _, err := os.Stat(filepath.Join(h.cfg.BinDir, "bun")); err != nil {
-		t.Errorf("bun shim missing: %v", err)
+	if _, err := os.Stat(h.cfg.JSRuntimePath()); !os.IsNotExist(err) {
+		t.Errorf("system mode wrote to managed Bun path: stat error %v", err)
 	}
 }
 
@@ -205,6 +202,48 @@ func TestRunRecordsInstalledVersionsAfterInstallingFreshVersions(t *testing.T) {
 	h.assertNoStagedCandidates(t)
 }
 
+func TestRunWithPinnedDeno(t *testing.T) {
+	h := newProvisionHarness(t)
+	const nightly = "2026.12.09.232724"
+	h.seedInstalled(t, nightly, "1.4.5")
+	h.seedMatchingCache(t, nightly, "1.4.5")
+
+	previous := pinnedDenoVersion
+	pinnedDenoVersion = "2.8.3"
+	t.Cleanup(func() { pinnedDenoVersion = previous })
+
+	// Neither standard Bun nor a Deno from a newer OS may override the legacy pin.
+	state := h.state(t)
+	state.Deno = "2.9.9"
+	if err := SaveState(h.cfg.CacheDir, &state); err != nil {
+		t.Fatal(err)
+	}
+	writeExecutable(t, h.cfg.JSRuntimePath(), shellScript("echo 2.9.9"))
+	if err := h.run(t, offlineDiscovery, nil, downloadsUnavailable); err == nil {
+		t.Fatal("accepted an incompatible installed Deno while offline")
+	}
+	if h.state(t) != state {
+		t.Fatal("failed download changed installed state")
+	}
+
+	downloads := []stubRoute{{pathPrefix: "/denoland/deno/releases/download/v2.8.3/deno-x86_64-apple-darwin.zip", status: http.StatusOK, body: zipArchive(t, map[string]string{"deno": shellScript("exit 0")})}}
+	if err := h.run(t, []stubRoute{discoveryRoute(nightlyReleasePath, nightly)}, downloads, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := *h.discoveryReqs; len(got) != 1 || got[0] != nightlyReleasePath {
+		t.Errorf("unexpected discovery requests: %v", got)
+	}
+	if got := h.state(t); got.Deno != pinnedDenoVersion || got.Bun != state.Bun {
+		t.Fatalf("legacy install changed the wrong version: %+v", got)
+	}
+	if err := h.run(t, offlineDiscovery, nil, downloadsUnavailable); err != nil || len(*h.downloadReqs) != 0 {
+		t.Fatalf("pinned offline restart: downloads %v, error %v", *h.downloadReqs, err)
+	}
+	if got := h.readFile(t, h.cfg.ShimPath()); !strings.Contains(got, `--no-js-runtimes --js-runtimes "deno:`+filepath.Join(h.cfg.BinDir, "deno")+`"`) {
+		t.Errorf("legacy shim does not select Deno: %s", got)
+	}
+}
+
 func TestRunReusesVerifiedRuntimesWhenDownloadsUnavailable(t *testing.T) {
 	h := newProvisionHarness(t)
 	h.seedInstalled(t, "2026.09.26.232945", "1.1.0")
@@ -226,7 +265,7 @@ func TestRunReusesVerifiedRuntimesWhenDownloadsUnavailable(t *testing.T) {
 	if got := h.readFile(t, h.cfg.YtDlpPath()); got != shellScript("echo 2026.09.26.232945") {
 		t.Errorf("installed yt-dlp replaced during fallback: %q", got)
 	}
-	if got := h.readFile(t, h.cfg.BunPath()); got != shellScript("echo 1.1.0") {
+	if got := h.readFile(t, h.cfg.JSRuntimePath()); got != shellScript("echo 1.1.0") {
 		t.Errorf("installed bun replaced during fallback: %q", got)
 	}
 	h.assertShim(t)
@@ -537,7 +576,7 @@ func TestRunFailsOnBrokenUpstreamInsteadOfFallingBack(t *testing.T) {
 		if !strings.Contains(err.Error(), "bun --version failed") {
 			t.Errorf("error = %v", err)
 		}
-		if content := h.readFile(t, h.cfg.BunPath()); content != shellScript("echo 1.1.0") {
+		if content := h.readFile(t, h.cfg.JSRuntimePath()); content != shellScript("echo 1.1.0") {
 			t.Errorf("installed bun replaced by a broken candidate: %q", content)
 		}
 		if got := h.state(t); got.Bun != "1.1.0" {

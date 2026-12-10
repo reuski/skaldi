@@ -128,16 +128,8 @@ func TestUseSystemTools(t *testing.T) {
 	if !strings.Contains(content, ytDlp) {
 		t.Errorf("shim missing resolved yt-dlp path: %q", content)
 	}
-	if !strings.Contains(content, "bun:"+cfg.BunPath()) {
+	if !strings.Contains(content, `--no-js-runtimes --js-runtimes "bun:`+bun+`"`) {
 		t.Errorf("shim missing resolved bun path: %q", content)
-	}
-
-	bunShim, err := os.ReadFile(cfg.BunPath())
-	if err != nil {
-		t.Fatalf("bun shim not written: %v", err)
-	}
-	if !strings.Contains(string(bunShim), bun) {
-		t.Errorf("bun shim missing resolved bun path: %q", string(bunShim))
 	}
 }
 

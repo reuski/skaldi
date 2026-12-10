@@ -17,6 +17,9 @@ const ytDlpRepo = "yt-dlp/yt-dlp-nightly-builds"
 
 const bunRepo = "oven-sh/bun"
 
+// Set by release-build-legacy-darwin; newer Deno binaries require macOS 12.
+var pinnedDenoVersion string
+
 // Ignore stable-channel caches when selecting nightly downloads.
 const versionChannel = "nightly"
 
@@ -25,7 +28,7 @@ type LatestVersions struct {
 	Bun   string
 }
 
-// Latest is true only for a fresh upstream check; Err retains failed-check provenance.
+// Latest marks an authoritative selection (fresh check or build pin), not a cache hit.
 type sourceVersion struct {
 	Version string
 	Latest  bool
@@ -49,24 +52,25 @@ func fetchLatestVersions(cacheDir string, logger interface {
 	}
 
 	ytDlpTag, ytDlpErr := fetchLatestTag(ytDlpRepo)
-	bunTag, bunErr := fetchLatestTag(bunRepo)
-	if bunErr == nil {
-		bunTag = strings.TrimPrefix(bunTag, "bun-v")
-	}
-
 	var cachedYtDlp, cachedBun string
 	if cached != nil {
 		cachedYtDlp, cachedBun = cached.Versions.YtDlp, cached.Versions.Bun
 	}
-
 	ytDlp := selectSourceVersion(ytDlpTag, ytDlpErr, cachedYtDlp)
-	bun := selectSourceVersion(bunTag, bunErr, cachedBun)
+
+	js := sourceVersion{Version: pinnedDenoVersion, Latest: true}
+	var bunVersion string
+	if pinnedDenoVersion == "" {
+		tag, err := fetchLatestTag(bunRepo)
+		bunVersion = strings.TrimPrefix(tag, "bun-v")
+		js = selectSourceVersion(bunVersion, err, cachedBun)
+	}
 
 	// Only complete checks share a cache timestamp; cache versions are not installed versions.
-	if ytDlp.Latest && bun.Latest {
+	if ytDlp.Latest && js.Latest {
 		err := SaveCachedVersions(cacheDir, &CachedVersions{
-			Versions:  LatestVersions{YtDlp: ytDlp.Version, Bun: bun.Version},
-			Channel:   versionChannel,
+			Versions:  LatestVersions{YtDlp: ytDlp.Version, Bun: bunVersion},
+			Channel:   versionChannel + pinnedDenoVersion,
 			CheckedAt: time.Now(),
 		})
 		if err != nil && logger != nil {
@@ -74,7 +78,7 @@ func fetchLatestVersions(cacheDir string, logger interface {
 		}
 	}
 
-	return ytDlp, bun
+	return ytDlp, js
 }
 
 func selectSourceVersion(tag string, err error, cached string) sourceVersion {
@@ -89,7 +93,7 @@ func selectSourceVersion(tag string, err error, cached string) sourceVersion {
 
 func cachedNightlyVersions(cacheDir string) *CachedVersions {
 	cv, err := LoadCachedVersions(cacheDir)
-	if err != nil || cv == nil || cv.Channel != versionChannel {
+	if err != nil || cv == nil || cv.Channel != versionChannel+pinnedDenoVersion {
 		return nil
 	}
 	return cv

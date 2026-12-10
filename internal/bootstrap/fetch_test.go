@@ -91,9 +91,9 @@ func TestConstructArtifactURLs(t *testing.T) {
 	if !strings.HasPrefix(nightly, "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/") {
 		t.Errorf("nightly artifact URL = %q", nightly)
 	}
-	bun := ConstructBunURL("1.2.3", "bun-linux-x64.zip")
+	bun := jsRuntimeURL("1.2.3", "bun-linux-x64.zip")
 	want := "https://github.com/oven-sh/bun/releases/download/bun-v1.2.3/bun-linux-x64.zip"
 	if bun != want {
-		t.Errorf("ConstructBunURL = %q, want %q", bun, want)
+		t.Errorf("jsRuntimeURL = %q, want %q", bun, want)
 	}
 }

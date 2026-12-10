@@ -141,13 +141,7 @@ func ytDlpArchive(t *testing.T) []byte {
 
 func bunArchive(t *testing.T, script string) []byte {
 	t.Helper()
-	info, err := GetPlatformInfo()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return zipArchive(t, map[string]string{
-		strings.TrimSuffix(info.BunArtifact, ".zip") + "/bun": shellScript(script),
-	})
+	return zipArchive(t, map[string]string{"bun-linux-x64/bun": shellScript(script)})
 }
 
 func shellScript(body string) string {

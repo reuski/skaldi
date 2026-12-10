@@ -10,7 +10,8 @@ import (
 )
 
 type State struct {
-	Bun   string `json:"bun"`
+	Bun   string `json:"bun,omitempty"`
+	Deno  string `json:"deno,omitempty"`
 	YtDlp string `json:"yt-dlp"`
 }
 

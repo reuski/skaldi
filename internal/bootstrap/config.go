@@ -139,8 +139,15 @@ func (c *Config) PlaybackStatePath() string {
 	return ""
 }
 
-func (c *Config) BunPath() string {
-	return filepath.Join(c.BinDir, "bun")
+func jsRuntimeName() string {
+	if pinnedDenoVersion != "" {
+		return "deno"
+	}
+	return "bun"
+}
+
+func (c *Config) JSRuntimePath() string {
+	return filepath.Join(c.BinDir, jsRuntimeName())
 }
 
 func (c *Config) YtDlpDir() string {

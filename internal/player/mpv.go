@@ -312,7 +312,6 @@ func (m *Manager) start(ctx context.Context) (*mpvProcess, error) {
 	}
 
 	shimPath := m.cfg.ShimPath()
-	jsRuntime := fmt.Sprintf("js-runtimes=bun:%s", m.cfg.BunPath())
 
 	startupVolume := m.State.Snapshot().Volume
 	args := []string{
@@ -328,7 +327,6 @@ func (m *Manager) start(ctx context.Context) (*mpvProcess, error) {
 		"--volume-max=100",
 		volumeArg(startupVolume),
 		fmt.Sprintf("--script-opts=ytdl_hook-ytdl_path=%s", shimPath),
-		fmt.Sprintf("--ytdl-raw-options=%s", jsRuntime),
 	}
 	if runtime.GOOS == "linux" {
 		args = append(args, "--ao=pipewire,pulse,alsa")
