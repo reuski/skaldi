@@ -13,7 +13,7 @@ in
       type = lib.types.package;
       default = self.packages.${pkgs.stdenv.hostPlatform.system}.skaldi;
       defaultText = lib.literalExpression "skaldi.packages.\${system}.skaldi";
-      description = "The Skaldi package to run (self-contained, wrapped with mpv/ffmpeg/yt-dlp/deno/avahi).";
+      description = "The Skaldi package to run.";
     };
 
     openFirewall = lib.mkOption {
@@ -37,18 +37,12 @@ in
           };
         }
       '';
-      description = ''
-        Skaldi configuration, rendered to config.json. `provision` is forced off
-        because the package supplies yt-dlp/deno from the store.
-      '';
+      description = "Skaldi configuration rendered to config.json.";
     };
   };
 
   config = lib.mkIf cfg.enable {
-    services.skaldi.settings = {
-      provision = lib.mkForce false;
-      server.port = lib.mkDefault 8080;
-    };
+    services.skaldi.settings.server.port = lib.mkDefault 8080;
 
     warnings = lib.optional (!config.services.avahi.enable)
       "services.skaldi: mDNS (skaldi.local) needs services.avahi.enable = true.";

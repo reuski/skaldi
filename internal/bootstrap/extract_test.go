@@ -3,7 +3,11 @@
 package bootstrap
 
 import (
+	"archive/tar"
 	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"io"
 	"os"
 	"path/filepath"
 	"testing"
@@ -63,5 +67,49 @@ func writeTestZip(t *testing.T, path string, entries map[string]string) {
 	}
 	if err := file.Close(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func nodeArchive(t *testing.T, body string, members ...string) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, member := range members {
+		header := &tar.Header{Name: member, Size: int64(len(body)), Typeflag: tar.TypeReg}
+		if body == "" {
+			header.Typeflag = tar.TypeSymlink
+			header.Linkname = "other"
+		}
+		if err := tw.WriteHeader(header); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(tw, body); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestExtractNodeRejectsInvalidMember(t *testing.T) {
+	const member = "dist/bin/node"
+	path := filepath.Join(t.TempDir(), "node.tar.gz")
+	for name, data := range map[string][]byte{
+		"wrong path": nodeArchive(t, "decoy", "other/bin/node"),
+		"symlink":    nodeArchive(t, "", member),
+		"duplicate":  nodeArchive(t, "node", member, member),
+	} {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := extractNode(path, member, io.Discard); err == nil {
+			t.Errorf("accepted %s", name)
+		}
 	}
 }

@@ -33,7 +33,7 @@ jobs:
       - name: Build
         run: just build
 
-      - name: Build for macOS 11 (Intel)
+      - name: Build for macOS 11
         run: just release-build-legacy-darwin
 
   nix:
@@ -58,3 +58,12 @@ jobs:
 
       - name: Build default package
         run: nix build .#default --print-build-logs
+
+      - name: Check package closure excludes Deno
+        run: |
+          closure="$(nix path-info -r .#default)"
+          if deno="$(grep -E -- '-deno-[0-9]' <<<"$closure")"; then
+            echo "$deno"
+            nix why-depends .#default "$(head -n 1 <<<"$deno")"
+            exit 1
+          fi

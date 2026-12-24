@@ -3,7 +3,9 @@
 package bootstrap
 
 import (
+	"archive/tar"
 	"archive/zip"
+	"compress/gzip"
 	"fmt"
 	"io"
 	"os"
@@ -70,37 +72,46 @@ func extractZipFile(f *zip.File, path string) error {
 	return outFile.Close()
 }
 
-func ExtractZip(archivePath, fileName, destPath string) error {
-	r, err := zip.OpenReader(archivePath)
+const maxNodeSize = 256 << 20
+
+func extractNode(archivePath, member string, dest io.Writer) error {
+	file, err := os.Open(archivePath)
 	if err != nil {
-		return fmt.Errorf("failed to open zip archive: %w", err)
+		return err
 	}
-	defer func() { _ = r.Close() }()
-
-	for _, f := range r.File {
-		if filepath.Base(f.Name) == fileName {
-			rc, err := f.Open()
-			if err != nil {
-				return fmt.Errorf("failed to open file inside zip: %w", err)
-			}
-			defer func() { _ = rc.Close() }()
-
-			outFile, err := os.Create(destPath)
-			if err != nil {
-				return fmt.Errorf("failed to create output file %s: %w", destPath, err)
-			}
-
-			if _, err := io.Copy(outFile, rc); err != nil {
-				_ = outFile.Close()
-				return fmt.Errorf("failed to copy content: %w", err)
-			}
-			if err := outFile.Close(); err != nil {
-				return err
-			}
-
-			return os.Chmod(destPath, 0755)
+	defer func() { _ = file.Close() }()
+	gz, err := gzip.NewReader(file)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = gz.Close() }()
+	stream := &io.LimitedReader{R: gz, N: 512 << 20}
+	tr := tar.NewReader(stream)
+	found := false
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
 		}
+		if err != nil {
+			return err
+		}
+		if hdr.Name != member {
+			continue
+		}
+		if found || hdr.Typeflag != tar.TypeReg || hdr.Size > maxNodeSize {
+			return fmt.Errorf("invalid or duplicate Node.js archive member: %s", member)
+		}
+		if _, err := io.CopyN(dest, tr, hdr.Size); err != nil {
+			return err
+		}
+		found = true
 	}
-
-	return fmt.Errorf("file %s not found in archive %s", fileName, archivePath)
+	if _, err := io.Copy(io.Discard, stream); err != nil {
+		return err
+	}
+	if !found || stream.N == 0 {
+		return fmt.Errorf("missing %s or oversized Node.js archive", member)
+	}
+	return nil
 }

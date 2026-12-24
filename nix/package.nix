@@ -2,11 +2,11 @@
   lib,
   buildGoLatestModule,
   makeWrapper,
-  mpv,
-  ffmpeg,
-  yt-dlp,
-  deno,
   avahi,
+  ffmpeg,
+  node,
+  player,
+  ytdlp,
   version,
 }:
 
@@ -31,14 +31,15 @@ buildGoLatestModule {
     "-s"
     "-w"
     "-X main.version=${version}"
+    "-X github.com/reuski/skaldi/internal/bootstrap.packagedYtDlp=${lib.getExe ytdlp}"
+    "-X github.com/reuski/skaldi/internal/bootstrap.packagedNode=${lib.getExe node}"
   ];
 
   nativeBuildInputs = [ makeWrapper ];
 
   postInstall = ''
     wrapProgram $out/bin/skaldi \
-      --prefix PATH : ${lib.makeBinPath [ mpv ffmpeg yt-dlp deno avahi ]} \
-      --set-default SKALDI_PROVISION 0
+      --prefix PATH : ${lib.makeBinPath [ player ffmpeg avahi ]}
   '';
 
   meta = {

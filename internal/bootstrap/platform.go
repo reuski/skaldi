@@ -10,7 +10,7 @@ import (
 type PlatformInfo struct {
 	YtDlpArtifact   string
 	YtDlpExecutable string
-	DenoArtifact    string
+	NodeTarget      string
 }
 
 func GetPlatformInfo() (*PlatformInfo, error) {
@@ -18,21 +18,21 @@ func GetPlatformInfo() (*PlatformInfo, error) {
 }
 
 func platformInfo(goos, arch string) (*PlatformInfo, error) {
-	var ytDlpExecutable, deno string
+	var ytDlpExecutable, node string
 
 	switch goos + "/" + arch {
 	case "linux/amd64":
 		ytDlpExecutable = "yt-dlp_linux"
-		deno = "deno-x86_64-unknown-linux-gnu.zip"
+		node = "linux-x64"
 	case "linux/arm64":
 		ytDlpExecutable = "yt-dlp_linux_aarch64"
-		deno = "deno-aarch64-unknown-linux-gnu.zip"
+		node = "linux-arm64"
 	case "darwin/amd64":
 		ytDlpExecutable = "yt-dlp_macos"
-		deno = "deno-x86_64-apple-darwin.zip"
+		node = "darwin-x64"
 	case "darwin/arm64":
 		ytDlpExecutable = "yt-dlp_macos"
-		deno = "deno-aarch64-apple-darwin.zip"
+		node = "darwin-arm64"
 	default:
 		return nil, fmt.Errorf("unsupported platform: %s/%s", goos, arch)
 	}
@@ -40,6 +40,6 @@ func platformInfo(goos, arch string) (*PlatformInfo, error) {
 	return &PlatformInfo{
 		YtDlpArtifact:   ytDlpExecutable + ".zip",
 		YtDlpExecutable: ytDlpExecutable,
-		DenoArtifact:    deno,
+		NodeTarget:      node,
 	}, nil
 }

@@ -6,19 +6,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"time"
 )
 
 type State struct {
-	Bun   string `json:"bun,omitempty"` // Preserve the old install record for offline rollback.
-	Deno  string `json:"deno,omitempty"`
+	Node  string `json:"node"`
 	YtDlp string `json:"yt-dlp"`
-}
-
-type CachedVersions struct {
-	Versions  LatestVersions `json:"versions"`
-	Channel   string         `json:"channel"`
-	CheckedAt time.Time      `json:"checked_at"`
 }
 
 func LoadState(cacheDir string) (*State, error) {
@@ -42,29 +34,17 @@ func SaveState(cacheDir string, s *State) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(cacheDir, "versions.json"), data, 0o644)
-}
-
-func LoadCachedVersions(cacheDir string) (*CachedVersions, error) {
-	data, err := os.ReadFile(filepath.Join(cacheDir, "version-check.json"))
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	var cv CachedVersions
-	if err := json.Unmarshal(data, &cv); err != nil {
-		return nil, err
-	}
-	return &cv, nil
-}
-
-func SaveCachedVersions(cacheDir string, cv *CachedVersions) error {
-	data, err := json.MarshalIndent(cv, "", "  ")
+	tmp, err := os.CreateTemp(cacheDir, ".versions-*")
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(cacheDir, "version-check.json"), data, 0o644)
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), filepath.Join(cacheDir, "versions.json"))
 }

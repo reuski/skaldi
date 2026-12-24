@@ -3,60 +3,68 @@
 package bootstrap
 
 import (
+	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 )
 
-// Only upstream availability failures permit installed-runtime reuse.
 var errUpstreamUnavailable = errors.New("upstream unavailable")
 
-var downloadClient = &http.Client{Timeout: 10 * time.Minute}
-
-func DownloadFile(url, filepath string) error {
-	out, err := os.Create(filepath)
+func fetch(url string, dest io.Writer, timeout time.Duration, limit int64) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return fmt.Errorf("failed to create file %s: %w", filepath, err)
+		return err
 	}
-	defer func() { _ = out.Close() }()
-
-	resp, err := downloadClient.Get(url)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("%w: request for %s: %v", errUpstreamUnavailable, url, err)
+		return fmt.Errorf("%w: %v", errUpstreamUnavailable, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%w: bad status: %s for %s", errUpstreamUnavailable, resp.Status, url)
+		return fmt.Errorf("%w: %s: %s", errUpstreamUnavailable, url, resp.Status)
 	}
-
-	if _, err := io.Copy(out, resp.Body); err != nil {
-		if isDownloadDestinationError(err) {
-			return fmt.Errorf("failed to write data to %s: %w", filepath, err)
+	n, err := io.Copy(dest, io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		var pathErr *fs.PathError
+		if errors.As(err, &pathErr) {
+			return err
 		}
-		return fmt.Errorf("%w: download of %s: %v", errUpstreamUnavailable, url, err)
+		return fmt.Errorf("%w: reading %s: %v", errUpstreamUnavailable, url, err)
 	}
-
-	if err := out.Close(); err != nil {
-		return fmt.Errorf("failed to write data to %s: %w", filepath, err)
+	if n > limit {
+		return fmt.Errorf("response exceeds %d bytes: %s", limit, url)
 	}
 	return nil
 }
 
-// os.File write errors are PathErrors; other copy errors came from the response body.
-func isDownloadDestinationError(err error) bool {
-	var pathErr *fs.PathError
-	return errors.As(err, &pathErr)
-}
-
-func ConstructYtDlpURL(version, artifactName string) string {
-	return fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", ytDlpRepo, version, artifactName)
-}
-
-func denoURL(version, artifact string) string {
-	return fmt.Sprintf("https://github.com/%s/releases/download/v%s/%s", denoRepo, version, artifact)
+func download(url, path, digest string) error {
+	out, err := os.Create(path)
+	if err != nil {
+		return err
+	}
+	var dest io.Writer = out
+	hash := sha256.New()
+	if digest != "" {
+		dest = io.MultiWriter(out, hash)
+	}
+	err = fetch(url, dest, 10*time.Minute, 256<<20)
+	if closeErr := out.Close(); closeErr != nil {
+		return closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if digest != "" && !strings.EqualFold(fmt.Sprintf("%x", hash.Sum(nil)), digest) {
+		return fmt.Errorf("SHA-256 mismatch for %s", url)
+	}
+	return nil
 }

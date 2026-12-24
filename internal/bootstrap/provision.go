@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -17,133 +18,93 @@ import (
 const (
 	ytDlpWarmupTimeout  = 30 * time.Second
 	ytDlpStartupTimeout = 3 * time.Second
-	denoProbeTimeout    = 5 * time.Second
+	nodeProbeTimeout    = 5 * time.Second
 )
 
-func Run(logger *slog.Logger) error {
+var packagedYtDlp, packagedNode string
+
+func Run(cfg *Config, logger *slog.Logger) error {
 	if err := CheckPrerequisites(); err != nil {
 		return fmt.Errorf("prerequisites check failed: %w", err)
 	}
 
-	cfg, err := LoadConfig()
-	if err != nil {
-		return fmt.Errorf("config load failed: %w", err)
+	for _, dir := range []string{cfg.BinDir, cfg.DataDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
 	}
 
-	if err := createDirectories(cfg); err != nil {
+	if packagedYtDlp != "" || packagedNode != "" {
+		if !filepath.IsAbs(packagedYtDlp) || !filepath.IsAbs(packagedNode) {
+			return errors.New("packaged yt-dlp and Node.js paths must be absolute")
+		}
+		if err := probeNode(packagedNode, ""); err != nil {
+			return err
+		}
+		if err := writeShim(cfg.ShimPath(), packagedYtDlp, packagedNode); err != nil {
+			return err
+		}
+		return validateYtDlpRuntime(cfg.ShimPath())
+	}
+
+	info, err := GetPlatformInfo()
+	if err != nil {
 		return err
 	}
-
-	if !cfg.Provision {
-		return useSystemTools(cfg, logger)
+	state, err := LoadState(cfg.CacheDir)
+	if err != nil {
+		return fmt.Errorf("load installed versions: %w", err)
 	}
-
-	state := loadOrCreateState(cfg)
-
-	ytDlpSelection, denoSelection := fetchLatestVersions(cfg.CacheDir, logger)
-
-	if err := ensureYtDlp(cfg, state, ytDlpSelection, logger); err != nil {
+	if err := ensureYtDlp(cfg, info, state, logger); err != nil {
 		return fmt.Errorf("yt-dlp provisioning failed: %w", err)
 	}
-
-	if err := ensureDeno(cfg, state, denoSelection, logger); err != nil {
-		return fmt.Errorf("deno provisioning failed: %w", err)
+	if err := ensureNode(cfg, info.NodeTarget, state, logger); err != nil {
+		return fmt.Errorf("failed to provision Node.js: %w", err)
 	}
-
-	cleanupLegacyProvisioning(cfg)
-	return writeShim(cfg.ShimPath(), cfg.YtDlpPath(), cfg.DenoPath())
+	return writeShim(cfg.ShimPath(), cfg.YtDlpPath(), cfg.NodePath())
 }
 
-func ensureYtDlp(cfg *Config, state *State, selection sourceVersion, logger *slog.Logger) error {
-	if err := fatalCheckError("yt-dlp", selection); err != nil {
-		return err
-	}
-	if !selection.Latest {
-		logger.Warn("latest yt-dlp cannot be guaranteed",
-			"version", selection.Version, "error", selection.Err)
-	}
-
-	if selection.Version != "" && state.YtDlp == selection.Version && ytDlpRuntimeExists(cfg) {
-		if selection.Latest {
+func ensureYtDlp(cfg *Config, info *PlatformInfo, state *State, logger *slog.Logger) error {
+	tag, err := latestYtDlp()
+	if err == nil {
+		if tag == state.YtDlp && ytDlpRuntimeExists(cfg) {
 			return nil
 		}
-		return reuseInstalledYtDlp(cfg, state)
-	}
-
-	if selection.Version != "" {
-		logger.Debug("Installing yt-dlp", "version", selection.Version)
-		err := installYtDlp(cfg, selection.Version)
+		logger.Debug("Installing yt-dlp", "version", tag)
+		err = installYtDlp(cfg, info, tag)
 		if err == nil {
-			state.YtDlp = selection.Version
-			return saveInstalledVersions(cfg, state)
+			state.YtDlp = tag
+			return SaveState(cfg.CacheDir, state)
 		}
-		if !errors.Is(err, errUpstreamUnavailable) {
-			return fmt.Errorf("failed to install yt-dlp: %w", err)
-		}
-		logger.Warn("yt-dlp download unavailable, reusing installed version",
-			"version", state.YtDlp, "error", err)
-	} else {
-		logger.Warn("no yt-dlp version was selected, reusing installed version",
-			"error", selection.Err)
 	}
-
-	return reuseInstalledYtDlp(cfg, state)
-}
-
-func ensureDeno(cfg *Config, state *State, selection sourceVersion, logger *slog.Logger) error {
-	if err := fatalCheckError("deno", selection); err != nil {
+	if !errors.Is(err, errUpstreamUnavailable) || state.YtDlp == "" || !ytDlpRuntimeExists(cfg) {
 		return err
 	}
-	if !selection.Latest {
-		logger.Warn("latest deno cannot be guaranteed",
-			"version", selection.Version, "error", selection.Err)
-	}
+	logger.Warn("Checking installed yt-dlp", "version", state.YtDlp, "error", err)
+	return validateYtDlpRuntime(cfg.YtDlpPath())
+}
 
-	path := cfg.DenoPath()
-	if selection.Version != "" && (state.Deno != selection.Version || !fileExists(path)) {
-		logger.Debug("Installing deno", "version", selection.Version)
-		err := installDeno(cfg, selection.Version)
+func ensureNode(cfg *Config, target string, state *State, logger *slog.Logger) error {
+	release, err := latestNode(target)
+	if err == nil {
+		if release.version == state.Node && fileExists(cfg.NodePath()) {
+			return probeNode(cfg.NodePath(), state.Node)
+		}
+		logger.Debug("Installing Node.js", "version", release.version)
+		err = installNode(cfg, release)
 		if err == nil {
-			state.Deno = selection.Version
-			return saveInstalledVersions(cfg, state)
+			state.Node = release.version
+			return SaveState(cfg.CacheDir, state)
 		}
-		if pinnedDenoVersion != "" || !errors.Is(err, errUpstreamUnavailable) {
-			return fmt.Errorf("failed to install deno %s: %w", selection.Version, err)
-		}
-		logger.Warn("deno download unavailable, reusing installed version",
-			"version", state.Deno, "error", err)
 	}
-	if state.Deno == "" {
-		return errors.New("no previously installed deno is recorded; start online or set SKALDI_PROVISION=0 with Deno and yt-dlp on PATH")
+	if !errors.Is(err, errUpstreamUnavailable) {
+		return err
 	}
-	return probeDeno(path, state.Deno)
-}
-
-func fatalCheckError(name string, selection sourceVersion) error {
-	if selection.Err == nil || errors.Is(selection.Err, errUpstreamUnavailable) {
-		return nil
+	if !supportedNode(state.Node) || !fileExists(cfg.NodePath()) {
+		return fmt.Errorf("start online to install Node.js: %w", err)
 	}
-	return fmt.Errorf("failed to check latest %s version: %w", name, selection.Err)
-}
-
-func reuseInstalledYtDlp(cfg *Config, state *State) error {
-	if state.YtDlp == "" {
-		return errors.New("no previously installed yt-dlp is recorded")
-	}
-	if !ytDlpRuntimeExists(cfg) {
-		return fmt.Errorf("previously installed yt-dlp %s is missing", state.YtDlp)
-	}
-	if err := validateYtDlpRuntime(cfg.YtDlpPath()); err != nil {
-		return fmt.Errorf("previously installed yt-dlp %s failed validation: %w", state.YtDlp, err)
-	}
-	return nil
-}
-
-func saveInstalledVersions(cfg *Config, state *State) error {
-	if err := SaveState(cfg.CacheDir, state); err != nil {
-		return fmt.Errorf("failed to record installed versions: %w", err)
-	}
-	return nil
+	logger.Warn("Checking installed Node.js", "version", state.Node, "error", err)
+	return probeNode(cfg.NodePath(), state.Node)
 }
 
 func fileExists(path string) bool {
@@ -151,25 +112,18 @@ func fileExists(path string) bool {
 	return err == nil
 }
 
-func installYtDlp(cfg *Config, version string) error {
-	info, err := GetPlatformInfo()
+func installYtDlp(cfg *Config, info *PlatformInfo, version string) error {
+	url := fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", ytDlpRepo, version, info.YtDlpArtifact)
+	stage, err := os.MkdirTemp(cfg.BinDir, ".yt-dlp-")
 	if err != nil {
 		return err
 	}
-
-	url := ConstructYtDlpURL(version, info.YtDlpArtifact)
-	archivePath := filepath.Join(cfg.CacheDir, "yt-dlp_download.tmp")
-	defer func() { _ = os.Remove(archivePath) }()
-	if err := DownloadFile(url, archivePath); err != nil {
+	defer func() { _ = os.RemoveAll(stage) }()
+	archivePath := filepath.Join(stage, "yt-dlp.zip")
+	if err := download(url, archivePath, ""); err != nil {
 		return err
 	}
-
-	runtimeDir, err := os.MkdirTemp(cfg.BinDir, ".yt-dlp-runtime-")
-	if err != nil {
-		return err
-	}
-	defer func() { _ = os.RemoveAll(runtimeDir) }()
-
+	runtimeDir := filepath.Join(stage, "runtime")
 	if err := ExtractZipTree(archivePath, runtimeDir); err != nil {
 		return err
 	}
@@ -192,68 +146,59 @@ func installYtDlp(cfg *Config, version string) error {
 	if err := os.RemoveAll(cfg.YtDlpDir()); err != nil {
 		return err
 	}
-	if err := os.Rename(runtimeDir, cfg.YtDlpDir()); err != nil {
-		return err
-	}
-	return nil
+	return os.Rename(runtimeDir, cfg.YtDlpDir())
 }
 
-func installDeno(cfg *Config, version string) error {
-	info, err := GetPlatformInfo()
+func installNode(cfg *Config, release nodeRelease) error {
+	stage, err := os.MkdirTemp(cfg.BinDir, ".node-")
 	if err != nil {
 		return err
 	}
-
-	if !supportedDeno(version) {
-		return fmt.Errorf("invalid or unsupported Deno version %q", version)
-	}
-	url := denoURL(version, info.DenoArtifact)
-	tmpFile := filepath.Join(cfg.CacheDir, "deno-download.tmp")
-	defer func() { _ = os.Remove(tmpFile) }()
-
-	if err := DownloadFile(url, tmpFile); err != nil {
+	defer func() { _ = os.RemoveAll(stage) }()
+	archive := filepath.Join(stage, release.archive)
+	if err := download(nodeDist+release.version+"/"+release.archive, archive, release.digest); err != nil {
 		return err
 	}
-
-	// Validate on the same filesystem before replacing the working runtime.
-	candidate, err := os.CreateTemp(cfg.BinDir, ".deno-candidate-")
+	candidate := filepath.Join(stage, "node")
+	file, err := os.OpenFile(candidate, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0o755)
 	if err != nil {
-		return fmt.Errorf("failed to stage Deno candidate: %w", err)
-	}
-	candidatePath := candidate.Name()
-	defer func() { _ = os.Remove(candidatePath) }()
-	if err := candidate.Close(); err != nil {
-		return fmt.Errorf("failed to stage Deno candidate: %w", err)
-	}
-
-	if err := ExtractZip(tmpFile, "deno", candidatePath); err != nil {
 		return err
 	}
-	if err := probeDeno(candidatePath, version); err != nil {
+	member := strings.TrimSuffix(release.archive, ".tar.gz") + "/bin/node"
+	err = extractNode(archive, member, file)
+	if closeErr := file.Close(); closeErr != nil {
+		return closeErr
+	}
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(candidatePath, cfg.DenoPath()); err != nil {
-		return fmt.Errorf("failed to install deno: %w", err)
+	if err := probeNode(candidate, release.version); err != nil {
+		return err
 	}
-	return nil
+	return os.Rename(candidate, cfg.NodePath())
 }
 
-func probeDeno(path, expected string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), denoProbeTimeout)
+func probeNode(path, expected string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), nodeProbeTimeout)
 	defer cancel()
-	output, err := exec.CommandContext(ctx, path, "--version").CombinedOutput()
+	cmd := exec.CommandContext(ctx, path, "--version")
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool {
+		return strings.HasPrefix(v, "NODE_OPTIONS=") || strings.HasPrefix(v, "NODE_PATH=")
+	})
+	cmd.WaitDelay = time.Second
+	output, err := cmd.CombinedOutput()
+	version := strings.TrimSpace(string(output))
 	if err != nil {
 		if ctx.Err() != nil {
-			return fmt.Errorf("deno exceeds %s version check", denoProbeTimeout)
+			return fmt.Errorf("node --version: %w", ctx.Err())
 		}
-		return fmt.Errorf("deno --version failed: %s: %w", string(output), err)
+		return fmt.Errorf("node --version failed: %s: %w", version, err)
 	}
-	fields := strings.Fields(string(output))
-	if len(fields) < 2 || fields[0] != "deno" || !supportedDeno(fields[1]) {
-		return fmt.Errorf("yt-dlp requires Deno 2.3.0 or newer, got %q", strings.TrimSpace(string(output)))
+	if !supportedNode(version) {
+		return fmt.Errorf("unsupported Node.js version %q (channel %s, minimum v22)", version, nodeChannel)
 	}
-	if expected != "" && fields[1] != expected {
-		return fmt.Errorf("expected Deno %s, got %s", expected, fields[1])
+	if expected != "" && version != expected {
+		return fmt.Errorf("expected Node.js %s, got %s", expected, version)
 	}
 	return nil
 }
@@ -276,60 +221,16 @@ func validateYtDlpRuntime(path string) error {
 	return nil
 }
 
-func writeShim(shimPath, ytDlpPath, denoPath string) error {
-	return os.WriteFile(shimPath, []byte(shimContent(ytDlpPath, denoPath)), 0o755)
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func shimContent(ytDlpPath, denoPath string) string {
-	return fmt.Sprintf("#!/bin/sh\nexec \"%s\" --no-js-runtimes --js-runtimes \"deno:%s\" \"$@\"\n", ytDlpPath, denoPath)
-}
-
-func useSystemTools(cfg *Config, logger *slog.Logger) error {
-	ytDlpPath, err := exec.LookPath("yt-dlp")
-	if err != nil {
-		return fmt.Errorf("provisioning disabled but yt-dlp not found in PATH: %w", err)
-	}
-	denoPath, err := exec.LookPath("deno")
-	if err != nil {
-		return fmt.Errorf("provisioning disabled but deno not found in PATH: %w", err)
-	}
-
-	logger.Debug("Using system tools", "yt-dlp", ytDlpPath, "deno", denoPath)
-	if err := probeDeno(denoPath, ""); err != nil {
-		return err
-	}
-	if err := writeShim(cfg.ShimPath(), ytDlpPath, denoPath); err != nil {
-		return err
-	}
-	return validateYtDlpRuntime(cfg.ShimPath())
-}
-
-func cleanupLegacyProvisioning(cfg *Config) {
-	_ = os.Remove(filepath.Join(cfg.BinDir, "yt-dlp.bin"))
-	_ = os.Remove(filepath.Join(cfg.BinDir, "uv"))
-	_ = os.RemoveAll(filepath.Join(cfg.CacheDir, "uv-bin"))
-}
-
-func createDirectories(cfg *Config) error {
-	for _, dir := range []string{cfg.CacheDir, cfg.BinDir, cfg.AppDataDir, cfg.DataDir} {
-		if dir == "" {
-			continue
-		}
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return fmt.Errorf("failed to create directory %s: %w", dir, err)
-		}
-	}
-	return nil
-}
-
-// loadOrCreateState treats missing or corrupt state as empty rather than fatal,
-// so the normal install/reuse path re-establishes a valid recorded version.
-func loadOrCreateState(cfg *Config) *State {
-	state, err := LoadState(cfg.CacheDir)
-	if err != nil {
-		return &State{}
-	}
-	return state
+func writeShim(shimPath, ytDlpPath, nodePath string) error {
+	script := fmt.Sprintf(`#!/bin/sh
+unset NODE_OPTIONS NODE_PATH
+exec %s --no-js-runtimes --js-runtimes %s "$@"
+`, shellQuote(ytDlpPath), shellQuote("node:"+nodePath))
+	return os.WriteFile(shimPath, []byte(script), 0o755)
 }
 
 func ytDlpRuntimeExists(cfg *Config) bool {

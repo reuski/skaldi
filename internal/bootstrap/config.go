@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-// Package bootstrap handles dependency provisioning and configuration management.
 package bootstrap
 
 import (
@@ -22,14 +21,6 @@ type Config struct {
 	DataDir    string
 	ConfigPath string
 	Port       int
-	Provision  bool
-}
-
-type Settings struct {
-	Server struct {
-		Port int `json:"port"`
-	} `json:"server"`
-	Provision *bool `json:"provision"`
 }
 
 func LoadConfig() (*Config, error) {
@@ -64,7 +55,7 @@ func LoadConfig() (*Config, error) {
 		appConfigPath = envPath
 	}
 
-	settings, err := loadSettings(appConfigPath)
+	port, err := loadPort(appConfigPath)
 	if err != nil {
 		return nil, err
 	}
@@ -76,54 +67,32 @@ func LoadConfig() (*Config, error) {
 		AppDataDir: appDataDir,
 		DataDir:    historyDir,
 		ConfigPath: appConfigPath,
-		Port:       resolvePort(settings),
-		Provision:  resolveProvision(settings),
+		Port:       port,
 	}, nil
 }
 
-func loadSettings(path string) (Settings, error) {
-	var s Settings
+func loadPort(path string) (int, error) {
+	var settings struct {
+		Server struct {
+			Port int `json:"port"`
+		} `json:"server"`
+	}
 	data, err := os.ReadFile(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return s, nil
-		}
-		return s, fmt.Errorf("failed to read config %s: %w", path, err)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return 0, fmt.Errorf("failed to read config %s: %w", path, err)
 	}
-	if len(data) == 0 {
-		return s, nil
-	}
-	if err := json.Unmarshal(data, &s); err != nil {
-		return s, fmt.Errorf("invalid config JSON at %s: %w", path, err)
-	}
-	return s, nil
-}
-
-func resolvePort(s Settings) int {
-	if env := os.Getenv("SKALDI_PORT"); env != "" {
-		if p, err := strconv.Atoi(env); err == nil && p > 0 {
-			return p
+	if len(data) > 0 {
+		if err := json.Unmarshal(data, &settings); err != nil {
+			return 0, fmt.Errorf("invalid config JSON at %s: %w", path, err)
 		}
 	}
-	if s.Server.Port > 0 {
-		return s.Server.Port
+	if port, err := strconv.Atoi(os.Getenv("SKALDI_PORT")); err == nil && port > 0 {
+		return port, nil
 	}
-	return defaultPort
-}
-
-func resolveProvision(s Settings) bool {
-	if env, ok := os.LookupEnv("SKALDI_PROVISION"); ok {
-		switch env {
-		case "0", "false", "no", "off":
-			return false
-		case "1", "true", "yes", "on":
-			return true
-		}
+	if settings.Server.Port > 0 {
+		return settings.Server.Port, nil
 	}
-	if s.Provision != nil {
-		return *s.Provision
-	}
-	return true
+	return defaultPort, nil
 }
 
 func (c *Config) PlaybackStatePath() string {
@@ -139,8 +108,8 @@ func (c *Config) PlaybackStatePath() string {
 	return ""
 }
 
-func (c *Config) DenoPath() string {
-	return filepath.Join(c.BinDir, "deno")
+func (c *Config) NodePath() string {
+	return filepath.Join(c.BinDir, "node")
 }
 
 func (c *Config) YtDlpDir() string {

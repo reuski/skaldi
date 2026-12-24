@@ -20,15 +20,21 @@
       forSystems = systems: f: lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
       forAllSystems = forSystems allSystems;
       version = self.shortRev or self.dirtyShortRev or "dev";
+      runtimeFor = pkgs: rec {
+        node = pkgs.nodejs-slim_latest;
+        ytdlp = pkgs.yt-dlp.override { jsRuntime = node; };
+        player = pkgs.mpv.override { youtubeSupport = false; };
+      };
+      packageFor = pkgs: pkgs.callPackage ./nix/package.nix (runtimeFor pkgs // { inherit version; });
     in
     {
       packages = forAllSystems (pkgs: rec {
-        skaldi = pkgs.callPackage ./nix/package.nix { inherit version; };
+        skaldi = packageFor pkgs;
         default = skaldi;
       });
 
       overlays.default = final: _prev: {
-        skaldi = final.callPackage ./nix/package.nix { inherit version; };
+        skaldi = packageFor final;
       };
 
       nixosModules.default = import ./nix/module.nix self;
@@ -37,20 +43,23 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           packages =
+            let
+              runtime = runtimeFor pkgs;
+            in
             with pkgs;
             [
-              deno
+              runtime.node
               ffmpeg
               go_latest
               gopls
               just
               nixd
               nixfmt
-              yt-dlp
+              runtime.ytdlp
             ]
             ++ lib.optionals stdenv.hostPlatform.isLinux [
               avahi
-              mpv
+              runtime.player
             ];
         };
       });

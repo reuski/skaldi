@@ -1,8 +1,8 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 binary := "skaldi"
-legacy_darwin_go_toolchain := env_var_or_default("SKALDI_LEGACY_DARWIN_GOTOOLCHAIN", "go1.24.13")
-legacy_ldflags := "-X github.com/reuski/skaldi/internal/bootstrap.pinnedDenoVersion=2.8.3 -X github.com/reuski/skaldi/internal/update.assetSuffix=-macos11"
+legacy_darwin_go_toolchain := "go" + shell("awk '/^go / {print $2}' go.legacy.mod")
+legacy_ldflags := "-X github.com/reuski/skaldi/internal/bootstrap.nodeChannel=latest-v22.x -X github.com/reuski/skaldi/internal/update.assetSuffix=-macos11"
 version := shell("git describe --tags --always --dirty 2>/dev/null || echo dev")
 ldflags := "-s -w -X main.version=" + version
 
@@ -40,8 +40,10 @@ release-build-current:
 
 release-build-legacy-darwin:
 	mkdir -p dist
-	GOOS=darwin GOARCH=amd64 GOTOOLCHAIN={{legacy_darwin_go_toolchain}} \
-	  go build -modfile=go.legacy.mod -ldflags '{{ldflags}} {{legacy_ldflags}}' -o dist/skaldi-darwin-amd64-macos11 ./cmd/skaldi
+	for arch in amd64 arm64; do \
+	  GOOS=darwin GOARCH=$arch GOTOOLCHAIN={{legacy_darwin_go_toolchain}} \
+	  go build -modfile=go.legacy.mod -ldflags '{{ldflags}} {{legacy_ldflags}}' -o dist/skaldi-darwin-$arch-macos11 ./cmd/skaldi; \
+	done
 
 clean:
 	go clean

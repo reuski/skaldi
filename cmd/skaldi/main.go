@@ -32,14 +32,14 @@ func main() {
 		}
 	}
 
-	if err := bootstrap.Run(logger); err != nil {
-		logger.Error("Provisioning failed", "error", err)
-		os.Exit(1)
-	}
-
 	cfg, err := bootstrap.LoadConfig()
 	if err != nil {
 		logger.Error("Failed to load config", "error", err)
+		os.Exit(1)
+	}
+
+	if err := bootstrap.Run(cfg, logger); err != nil {
+		logger.Error("Provisioning failed", "error", err)
 		os.Exit(1)
 	}
 
