@@ -14,12 +14,12 @@ import (
 
 const (
 	nightlyReleasePath = "/repos/yt-dlp/yt-dlp-nightly-builds/releases/latest"
-	bunReleasePath     = "/repos/oven-sh/bun/releases/latest"
+	denoReleasePath    = "/repos/denoland/deno/releases/latest"
 )
 
 const (
 	ytDlpArtifactPrefix = "/yt-dlp/yt-dlp-nightly-builds/releases/download/"
-	bunArtifactPrefix   = "/oven-sh/bun/releases/download/"
+	denoArtifactPrefix  = "/denoland/deno/releases/download/"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -139,9 +139,21 @@ func ytDlpArchive(t *testing.T) []byte {
 	})
 }
 
-func bunArchive(t *testing.T, script string) []byte {
+func denoVersionScript(version string) string {
+	return shellScript("echo 'deno " + version + " (stable, release)'\necho 'v8 14.0.0'")
+}
+
+func denoDownload(t *testing.T, version string) stubRoute {
 	t.Helper()
-	return zipArchive(t, map[string]string{"bun-linux-x64/bun": shellScript(script)})
+	info, err := GetPlatformInfo()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stubRoute{
+		pathPrefix: denoArtifactPrefix + "v" + version + "/" + info.DenoArtifact,
+		status:     http.StatusOK,
+		body:       zipArchive(t, map[string]string{"deno": denoVersionScript(version)}),
+	}
 }
 
 func shellScript(body string) string {

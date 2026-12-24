@@ -91,9 +91,9 @@ func TestConstructArtifactURLs(t *testing.T) {
 	if !strings.HasPrefix(nightly, "https://github.com/yt-dlp/yt-dlp-nightly-builds/releases/download/") {
 		t.Errorf("nightly artifact URL = %q", nightly)
 	}
-	bun := jsRuntimeURL("1.2.3", "bun-linux-x64.zip")
-	want := "https://github.com/oven-sh/bun/releases/download/bun-v1.2.3/bun-linux-x64.zip"
-	if bun != want {
-		t.Errorf("jsRuntimeURL = %q, want %q", bun, want)
+	deno := denoURL("2.9.1", "deno-x86_64-unknown-linux-gnu.zip")
+	want := "https://github.com/denoland/deno/releases/download/v2.9.1/deno-x86_64-unknown-linux-gnu.zip"
+	if deno != want {
+		t.Errorf("denoURL = %q, want %q", deno, want)
 	}
 }

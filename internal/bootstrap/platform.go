@@ -10,7 +10,7 @@ import (
 type PlatformInfo struct {
 	YtDlpArtifact   string
 	YtDlpExecutable string
-	BunArtifact     string
+	DenoArtifact    string
 }
 
 func GetPlatformInfo() (*PlatformInfo, error) {
@@ -18,37 +18,28 @@ func GetPlatformInfo() (*PlatformInfo, error) {
 }
 
 func platformInfo(goos, arch string) (*PlatformInfo, error) {
-	var ytDlpExecutable, bun string
+	var ytDlpExecutable, deno string
 
-	switch goos {
-	case "linux":
-		switch arch {
-		case "amd64":
-			ytDlpExecutable = "yt-dlp_linux"
-			bun = "bun-linux-x64.zip"
-		case "arm64":
-			ytDlpExecutable = "yt-dlp_linux_aarch64"
-			bun = "bun-linux-aarch64.zip"
-		default:
-			return nil, fmt.Errorf("unsupported linux architecture: %s", arch)
-		}
-	case "darwin":
+	switch goos + "/" + arch {
+	case "linux/amd64":
+		ytDlpExecutable = "yt-dlp_linux"
+		deno = "deno-x86_64-unknown-linux-gnu.zip"
+	case "linux/arm64":
+		ytDlpExecutable = "yt-dlp_linux_aarch64"
+		deno = "deno-aarch64-unknown-linux-gnu.zip"
+	case "darwin/amd64":
 		ytDlpExecutable = "yt-dlp_macos"
-		switch arch {
-		case "amd64":
-			bun = "bun-darwin-x64.zip"
-		case "arm64":
-			bun = "bun-darwin-aarch64.zip"
-		default:
-			return nil, fmt.Errorf("unsupported macos architecture: %s", arch)
-		}
+		deno = "deno-x86_64-apple-darwin.zip"
+	case "darwin/arm64":
+		ytDlpExecutable = "yt-dlp_macos"
+		deno = "deno-aarch64-apple-darwin.zip"
 	default:
-		return nil, fmt.Errorf("unsupported operating system: %s", goos)
+		return nil, fmt.Errorf("unsupported platform: %s/%s", goos, arch)
 	}
 
 	return &PlatformInfo{
 		YtDlpArtifact:   ytDlpExecutable + ".zip",
 		YtDlpExecutable: ytDlpExecutable,
-		BunArtifact:     bun,
+		DenoArtifact:    deno,
 	}, nil
 }

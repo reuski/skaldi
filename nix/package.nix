@@ -5,7 +5,7 @@
   mpv,
   ffmpeg,
   yt-dlp,
-  bun,
+  deno,
   avahi,
   version,
 }:
@@ -37,7 +37,7 @@ buildGoLatestModule {
 
   postInstall = ''
     wrapProgram $out/bin/skaldi \
-      --prefix PATH : ${lib.makeBinPath [ mpv ffmpeg yt-dlp bun avahi ]} \
+      --prefix PATH : ${lib.makeBinPath [ mpv ffmpeg yt-dlp deno avahi ]} \
       --set-default SKALDI_PROVISION 0
   '';
 

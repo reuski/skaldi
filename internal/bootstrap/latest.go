@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
+	"regexp"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -15,17 +18,17 @@ import (
 // Upstream recommends nightly for streaming-site fixes.
 const ytDlpRepo = "yt-dlp/yt-dlp-nightly-builds"
 
-const bunRepo = "oven-sh/bun"
+const denoRepo = "denoland/deno"
 
 // Set by release-build-legacy-darwin; newer Deno binaries require macOS 12.
 var pinnedDenoVersion string
 
-// Ignore stable-channel caches when selecting nightly downloads.
-const versionChannel = "nightly"
+// Do not reuse discovery records from stable yt-dlp or the old Bun channel.
+const versionChannel = "nightly-deno"
 
 type LatestVersions struct {
 	YtDlp string
-	Bun   string
+	Deno  string
 }
 
 // Latest marks an authoritative selection (fresh check or build pin), not a cache hit.
@@ -41,36 +44,35 @@ type githubRelease struct {
 
 var httpClient = &http.Client{Timeout: 10 * time.Second}
 
-func fetchLatestVersions(cacheDir string, logger interface {
-	Debug(string, ...any)
-	Warn(string, ...any)
-}) (sourceVersion, sourceVersion) {
-	cached := cachedNightlyVersions(cacheDir)
+func fetchLatestVersions(cacheDir string, logger *slog.Logger) (sourceVersion, sourceVersion) {
+	channel := versionChannel + pinnedDenoVersion
+	var cached LatestVersions
+	if cv, err := LoadCachedVersions(cacheDir); err == nil && cv != nil && cv.Channel == channel {
+		cached = cv.Versions
+	}
 
 	if logger != nil {
 		logger.Debug("Fetching latest versions from GitHub API")
 	}
 
-	ytDlpTag, ytDlpErr := fetchLatestTag(ytDlpRepo)
-	var cachedYtDlp, cachedBun string
-	if cached != nil {
-		cachedYtDlp, cachedBun = cached.Versions.YtDlp, cached.Versions.Bun
-	}
-	ytDlp := selectSourceVersion(ytDlpTag, ytDlpErr, cachedYtDlp)
+	tag, err := fetchLatestTag(ytDlpRepo)
+	ytDlp := selectSourceVersion(tag, err, cached.YtDlp)
 
-	js := sourceVersion{Version: pinnedDenoVersion, Latest: true}
-	var bunVersion string
+	deno := sourceVersion{Version: pinnedDenoVersion, Latest: true}
 	if pinnedDenoVersion == "" {
-		tag, err := fetchLatestTag(bunRepo)
-		bunVersion = strings.TrimPrefix(tag, "bun-v")
-		js = selectSourceVersion(bunVersion, err, cachedBun)
+		tag, err := fetchLatestTag(denoRepo)
+		version, ok := strings.CutPrefix(tag, "v")
+		if err == nil && (!ok || !supportedDeno(version)) {
+			err = fmt.Errorf("invalid or unsupported Deno release %q", tag)
+		}
+		deno = selectSourceVersion(version, err, cached.Deno)
 	}
 
 	// Only complete checks share a cache timestamp; cache versions are not installed versions.
-	if ytDlp.Latest && js.Latest {
+	if ytDlp.Latest && deno.Latest {
 		err := SaveCachedVersions(cacheDir, &CachedVersions{
-			Versions:  LatestVersions{YtDlp: ytDlp.Version, Bun: bunVersion},
-			Channel:   versionChannel + pinnedDenoVersion,
+			Versions:  LatestVersions{YtDlp: ytDlp.Version, Deno: deno.Version},
+			Channel:   channel,
 			CheckedAt: time.Now(),
 		})
 		if err != nil && logger != nil {
@@ -78,7 +80,7 @@ func fetchLatestVersions(cacheDir string, logger interface {
 		}
 	}
 
-	return ytDlp, js
+	return ytDlp, deno
 }
 
 func selectSourceVersion(tag string, err error, cached string) sourceVersion {
@@ -89,14 +91,6 @@ func selectSourceVersion(tag string, err error, cached string) sourceVersion {
 		return sourceVersion{Err: err}
 	}
 	return sourceVersion{Version: cached, Err: err}
-}
-
-func cachedNightlyVersions(cacheDir string) *CachedVersions {
-	cv, err := LoadCachedVersions(cacheDir)
-	if err != nil || cv == nil || cv.Channel != versionChannel+pinnedDenoVersion {
-		return nil
-	}
-	return cv
 }
 
 func fetchLatestTag(repo string) (string, error) {
@@ -131,4 +125,20 @@ func fetchLatestTag(repo string) (string, error) {
 		return "", fmt.Errorf("empty tag_name for %s", repo)
 	}
 	return rel.TagName, nil
+}
+
+var denoVersionPattern = regexp.MustCompile(`^([0-9]+)\.([0-9]+)\.[0-9]+$`)
+
+// yt-dlp's Deno challenge provider requires 2.3.0 or newer.
+func supportedDeno(version string) bool {
+	parts := denoVersionPattern.FindStringSubmatch(version)
+	if parts == nil {
+		return false
+	}
+	major, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return false
+	}
+	minor, err := strconv.Atoi(parts[2])
+	return err == nil && (major > 2 || major == 2 && minor >= 3)
 }

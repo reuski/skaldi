@@ -39,7 +39,7 @@
           packages =
             with pkgs;
             [
-              bun
+              deno
               ffmpeg
               go_latest
               gopls

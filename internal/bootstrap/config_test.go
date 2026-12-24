@@ -45,7 +45,7 @@ func TestConfig_Paths(t *testing.T) {
 		got  string
 		want string
 	}{
-		{"JSRuntimePath", cfg.JSRuntimePath(), "/tmp/skaldi-test/bin/bun"},
+		{"DenoPath", cfg.DenoPath(), "/tmp/skaldi-test/bin/deno"},
 		{"YtDlpDir", cfg.YtDlpDir(), "/tmp/skaldi-test/bin/yt-dlp-runtime"},
 		{"YtDlpPath", cfg.YtDlpPath(), "/tmp/skaldi-test/bin/yt-dlp-runtime/yt-dlp"},
 		{"ShimPath", cfg.ShimPath(), "/tmp/skaldi-test/bin/yt-dlp"},
@@ -85,7 +85,7 @@ func TestConfig_PathStructure(t *testing.T) {
 
 	paths := []string{
 		cfg.YtDlpPath(),
-		cfg.JSRuntimePath(),
+		cfg.DenoPath(),
 		cfg.ShimPath(),
 	}
 

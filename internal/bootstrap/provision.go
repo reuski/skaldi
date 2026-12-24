@@ -10,13 +10,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
 const (
 	ytDlpWarmupTimeout  = 30 * time.Second
 	ytDlpStartupTimeout = 3 * time.Second
-	jsProbeTimeout      = 5 * time.Second
+	denoProbeTimeout    = 5 * time.Second
 )
 
 func Run(logger *slog.Logger) error {
@@ -39,18 +40,18 @@ func Run(logger *slog.Logger) error {
 
 	state := loadOrCreateState(cfg)
 
-	ytDlpSelection, jsSelection := fetchLatestVersions(cfg.CacheDir, logger)
+	ytDlpSelection, denoSelection := fetchLatestVersions(cfg.CacheDir, logger)
 
 	if err := ensureYtDlp(cfg, state, ytDlpSelection, logger); err != nil {
 		return fmt.Errorf("yt-dlp provisioning failed: %w", err)
 	}
 
-	if err := ensureJSRuntime(cfg, state, jsSelection, logger); err != nil {
-		return fmt.Errorf("%s provisioning failed: %w", jsRuntimeName(), err)
+	if err := ensureDeno(cfg, state, denoSelection, logger); err != nil {
+		return fmt.Errorf("deno provisioning failed: %w", err)
 	}
 
 	cleanupLegacyProvisioning(cfg)
-	return writeShim(cfg.ShimPath(), cfg.YtDlpPath(), cfg.JSRuntimePath())
+	return writeShim(cfg.ShimPath(), cfg.YtDlpPath(), cfg.DenoPath())
 }
 
 func ensureYtDlp(cfg *Config, state *State, selection sourceVersion, logger *slog.Logger) error {
@@ -89,42 +90,33 @@ func ensureYtDlp(cfg *Config, state *State, selection sourceVersion, logger *slo
 	return reuseInstalledYtDlp(cfg, state)
 }
 
-func ensureJSRuntime(cfg *Config, state *State, selection sourceVersion, logger *slog.Logger) error {
-	name := jsRuntimeName()
-	installed := &state.Bun
-	if pinnedDenoVersion != "" {
-		installed = &state.Deno
-	}
-	if err := fatalCheckError(name, selection); err != nil {
+func ensureDeno(cfg *Config, state *State, selection sourceVersion, logger *slog.Logger) error {
+	if err := fatalCheckError("deno", selection); err != nil {
 		return err
 	}
 	if !selection.Latest {
-		logger.Warn("latest "+name+" cannot be guaranteed",
+		logger.Warn("latest deno cannot be guaranteed",
 			"version", selection.Version, "error", selection.Err)
 	}
 
-	if selection.Version != "" && *installed == selection.Version && fileExists(cfg.JSRuntimePath()) {
-		return probeJSRuntime(cfg.JSRuntimePath())
-	}
-
-	if selection.Version != "" {
-		logger.Debug("Installing "+name, "version", selection.Version)
-		err := installJSRuntime(cfg, selection.Version)
+	path := cfg.DenoPath()
+	if selection.Version != "" && (state.Deno != selection.Version || !fileExists(path)) {
+		logger.Debug("Installing deno", "version", selection.Version)
+		err := installDeno(cfg, selection.Version)
 		if err == nil {
-			*installed = selection.Version
+			state.Deno = selection.Version
 			return saveInstalledVersions(cfg, state)
 		}
 		if pinnedDenoVersion != "" || !errors.Is(err, errUpstreamUnavailable) {
-			return fmt.Errorf("failed to install %s %s: %w", name, selection.Version, err)
+			return fmt.Errorf("failed to install deno %s: %w", selection.Version, err)
 		}
-		logger.Warn(name+" download unavailable, reusing installed version",
-			"version", *installed, "error", err)
-	} else {
-		logger.Warn("no "+name+" version was selected, reusing installed version",
-			"error", selection.Err)
+		logger.Warn("deno download unavailable, reusing installed version",
+			"version", state.Deno, "error", err)
 	}
-
-	return reuseInstalledJSRuntime(cfg, *installed)
+	if state.Deno == "" {
+		return errors.New("no previously installed deno is recorded; start online or set SKALDI_PROVISION=0 with Deno and yt-dlp on PATH")
+	}
+	return probeDeno(path, state.Deno)
 }
 
 func fatalCheckError(name string, selection sourceVersion) error {
@@ -143,20 +135,6 @@ func reuseInstalledYtDlp(cfg *Config, state *State) error {
 	}
 	if err := validateYtDlpRuntime(cfg.YtDlpPath()); err != nil {
 		return fmt.Errorf("previously installed yt-dlp %s failed validation: %w", state.YtDlp, err)
-	}
-	return nil
-}
-
-func reuseInstalledJSRuntime(cfg *Config, version string) error {
-	name := jsRuntimeName()
-	if version == "" {
-		return fmt.Errorf("no previously installed %s is recorded", name)
-	}
-	if !fileExists(cfg.JSRuntimePath()) {
-		return fmt.Errorf("previously installed %s %s is missing", name, version)
-	}
-	if err := probeJSRuntime(cfg.JSRuntimePath()); err != nil {
-		return fmt.Errorf("previously installed %s %s failed validation: %w", name, version, err)
 	}
 	return nil
 }
@@ -220,14 +198,17 @@ func installYtDlp(cfg *Config, version string) error {
 	return nil
 }
 
-func installJSRuntime(cfg *Config, version string) error {
+func installDeno(cfg *Config, version string) error {
 	info, err := GetPlatformInfo()
 	if err != nil {
 		return err
 	}
 
-	url := jsRuntimeURL(version, info.BunArtifact)
-	tmpFile := filepath.Join(cfg.CacheDir, "js-runtime-download.tmp")
+	if !supportedDeno(version) {
+		return fmt.Errorf("invalid or unsupported Deno version %q", version)
+	}
+	url := denoURL(version, info.DenoArtifact)
+	tmpFile := filepath.Join(cfg.CacheDir, "deno-download.tmp")
 	defer func() { _ = os.Remove(tmpFile) }()
 
 	if err := DownloadFile(url, tmpFile); err != nil {
@@ -235,37 +216,44 @@ func installJSRuntime(cfg *Config, version string) error {
 	}
 
 	// Validate on the same filesystem before replacing the working runtime.
-	candidate, err := os.CreateTemp(cfg.BinDir, ".js-runtime-candidate-")
+	candidate, err := os.CreateTemp(cfg.BinDir, ".deno-candidate-")
 	if err != nil {
-		return fmt.Errorf("failed to stage JS runtime candidate: %w", err)
+		return fmt.Errorf("failed to stage Deno candidate: %w", err)
 	}
 	candidatePath := candidate.Name()
 	defer func() { _ = os.Remove(candidatePath) }()
 	if err := candidate.Close(); err != nil {
-		return fmt.Errorf("failed to stage JS runtime candidate: %w", err)
+		return fmt.Errorf("failed to stage Deno candidate: %w", err)
 	}
 
-	if err := ExtractZip(tmpFile, jsRuntimeName(), candidatePath); err != nil {
+	if err := ExtractZip(tmpFile, "deno", candidatePath); err != nil {
 		return err
 	}
-	if err := probeJSRuntime(candidatePath); err != nil {
+	if err := probeDeno(candidatePath, version); err != nil {
 		return err
 	}
-	if err := os.Rename(candidatePath, cfg.JSRuntimePath()); err != nil {
-		return fmt.Errorf("failed to install %s: %w", jsRuntimeName(), err)
+	if err := os.Rename(candidatePath, cfg.DenoPath()); err != nil {
+		return fmt.Errorf("failed to install deno: %w", err)
 	}
 	return nil
 }
 
-func probeJSRuntime(path string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), jsProbeTimeout)
+func probeDeno(path, expected string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), denoProbeTimeout)
 	defer cancel()
 	output, err := exec.CommandContext(ctx, path, "--version").CombinedOutput()
 	if err != nil {
 		if ctx.Err() != nil {
-			return fmt.Errorf("%s exceeds %s version check", jsRuntimeName(), jsProbeTimeout)
+			return fmt.Errorf("deno exceeds %s version check", denoProbeTimeout)
 		}
-		return fmt.Errorf("%s --version failed: %s: %w", jsRuntimeName(), string(output), err)
+		return fmt.Errorf("deno --version failed: %s: %w", string(output), err)
+	}
+	fields := strings.Fields(string(output))
+	if len(fields) < 2 || fields[0] != "deno" || !supportedDeno(fields[1]) {
+		return fmt.Errorf("yt-dlp requires Deno 2.3.0 or newer, got %q", strings.TrimSpace(string(output)))
+	}
+	if expected != "" && fields[1] != expected {
+		return fmt.Errorf("expected Deno %s, got %s", expected, fields[1])
 	}
 	return nil
 }
@@ -288,12 +276,12 @@ func validateYtDlpRuntime(path string) error {
 	return nil
 }
 
-func writeShim(shimPath, ytDlpPath, jsPath string) error {
-	return os.WriteFile(shimPath, []byte(shimContent(ytDlpPath, jsPath)), 0o755)
+func writeShim(shimPath, ytDlpPath, denoPath string) error {
+	return os.WriteFile(shimPath, []byte(shimContent(ytDlpPath, denoPath)), 0o755)
 }
 
-func shimContent(ytDlpPath, jsPath string) string {
-	return fmt.Sprintf("#!/bin/sh\nexec \"%s\" --no-js-runtimes --js-runtimes \"%s:%s\" \"$@\"\n", ytDlpPath, jsRuntimeName(), jsPath)
+func shimContent(ytDlpPath, denoPath string) string {
+	return fmt.Sprintf("#!/bin/sh\nexec \"%s\" --no-js-runtimes --js-runtimes \"deno:%s\" \"$@\"\n", ytDlpPath, denoPath)
 }
 
 func useSystemTools(cfg *Config, logger *slog.Logger) error {
@@ -301,16 +289,16 @@ func useSystemTools(cfg *Config, logger *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("provisioning disabled but yt-dlp not found in PATH: %w", err)
 	}
-	jsPath, err := exec.LookPath(jsRuntimeName())
+	denoPath, err := exec.LookPath("deno")
 	if err != nil {
-		return fmt.Errorf("provisioning disabled but %s not found in PATH: %w", jsRuntimeName(), err)
+		return fmt.Errorf("provisioning disabled but deno not found in PATH: %w", err)
 	}
 
-	logger.Debug("Using system tools", "yt-dlp", ytDlpPath, jsRuntimeName(), jsPath)
-	if err := probeJSRuntime(jsPath); err != nil {
+	logger.Debug("Using system tools", "yt-dlp", ytDlpPath, "deno", denoPath)
+	if err := probeDeno(denoPath, ""); err != nil {
 		return err
 	}
-	if err := writeShim(cfg.ShimPath(), ytDlpPath, jsPath); err != nil {
+	if err := writeShim(cfg.ShimPath(), ytDlpPath, denoPath); err != nil {
 		return err
 	}
 	return validateYtDlpRuntime(cfg.ShimPath())

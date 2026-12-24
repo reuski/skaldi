@@ -57,10 +57,6 @@ func ConstructYtDlpURL(version, artifactName string) string {
 	return fmt.Sprintf("https://github.com/%s/releases/download/%s/%s", ytDlpRepo, version, artifactName)
 }
 
-func jsRuntimeURL(version, bunArtifact string) string {
-	if pinnedDenoVersion != "" {
-		// Only the macOS 11 Intel release sets the Deno pin.
-		return fmt.Sprintf("https://github.com/denoland/deno/releases/download/v%s/deno-x86_64-apple-darwin.zip", version)
-	}
-	return fmt.Sprintf("https://github.com/%s/releases/download/bun-v%s/%s", bunRepo, version, bunArtifact)
+func denoURL(version, artifact string) string {
+	return fmt.Sprintf("https://github.com/%s/releases/download/v%s/%s", denoRepo, version, artifact)
 }

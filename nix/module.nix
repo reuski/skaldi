@@ -13,7 +13,7 @@ in
       type = lib.types.package;
       default = self.packages.${pkgs.stdenv.hostPlatform.system}.skaldi;
       defaultText = lib.literalExpression "skaldi.packages.\${system}.skaldi";
-      description = "The Skaldi package to run (self-contained, wrapped with mpv/ffmpeg/yt-dlp/bun/avahi).";
+      description = "The Skaldi package to run (self-contained, wrapped with mpv/ffmpeg/yt-dlp/deno/avahi).";
     };
 
     openFirewall = lib.mkOption {
@@ -39,7 +39,7 @@ in
       '';
       description = ''
         Skaldi configuration, rendered to config.json. `provision` is forced off
-        because the package supplies yt-dlp/bun from the store.
+        because the package supplies yt-dlp/deno from the store.
       '';
     };
   };

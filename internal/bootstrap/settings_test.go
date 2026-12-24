@@ -105,12 +105,9 @@ func TestUseSystemTools(t *testing.T) {
 	}
 	pathDir := t.TempDir()
 	ytDlp := filepath.Join(pathDir, "yt-dlp")
-	bun := filepath.Join(pathDir, "bun")
-	for _, p := range []string{ytDlp, bun} {
-		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
+	writeExecutable(t, ytDlp, shellScript("exit 0"))
+	deno := filepath.Join(pathDir, "deno")
+	writeExecutable(t, deno, denoVersionScript("2.3.0"))
 	t.Setenv("PATH", pathDir)
 
 	binDir := t.TempDir()
@@ -128,8 +125,12 @@ func TestUseSystemTools(t *testing.T) {
 	if !strings.Contains(content, ytDlp) {
 		t.Errorf("shim missing resolved yt-dlp path: %q", content)
 	}
-	if !strings.Contains(content, `--no-js-runtimes --js-runtimes "bun:`+bun+`"`) {
-		t.Errorf("shim missing resolved bun path: %q", content)
+	if !strings.Contains(content, `--no-js-runtimes --js-runtimes "deno:`+deno+`"`) {
+		t.Errorf("shim missing resolved deno path: %q", content)
+	}
+	writeExecutable(t, deno, denoVersionScript("2.2.9"))
+	if err := useSystemTools(cfg, discardLogger()); err == nil || !strings.Contains(err.Error(), "2.3.0") {
+		t.Errorf("outdated system Deno: %v", err)
 	}
 }
 
@@ -137,7 +138,7 @@ func TestUseSystemToolsMissingBinary(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	cfg := &Config{BinDir: t.TempDir()}
 	if err := useSystemTools(cfg, discardLogger()); err == nil {
-		t.Fatal("expected error when yt-dlp/bun absent from PATH")
+		t.Fatal("expected error when yt-dlp/deno absent from PATH")
 	}
 }
 

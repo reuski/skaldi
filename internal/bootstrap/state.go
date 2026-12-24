@@ -10,7 +10,7 @@ import (
 )
 
 type State struct {
-	Bun   string `json:"bun,omitempty"`
+	Bun   string `json:"bun,omitempty"` // Preserve the old install record for offline rollback.
 	Deno  string `json:"deno,omitempty"`
 	YtDlp string `json:"yt-dlp"`
 }

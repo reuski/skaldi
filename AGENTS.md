@@ -23,7 +23,7 @@ Network jukebox. Single Go binary, embedded web UI.
 
 **Managed runtime deps** (provisioned to `~/.cache/skaldi/bin/`)
 - `yt-dlp` — media resolver.
-- `bun` — latest release for yt-dlp signature/nsig challenges. Only the macOS 11 Intel build uses pinned Deno instead.
+- `deno` — latest stable release for yt-dlp signature/nsig challenges; pinned to 2.8.3 on macOS 11 Intel.
 
 **System deps** (from `PATH`)
 - `mpv`, `ffmpeg`, `avahi` (Linux mDNS).
@@ -37,7 +37,7 @@ Network jukebox. Single Go binary, embedded web UI.
 | Provision | `SKALDI_PROVISION=0` | `provision: false` | on |
 | Subsonic password | — | `opensubsonic.token_file` | — |
 
-`SKALDI_PROVISION=0` skips downloads; resolves `yt-dlp`/`bun` (`deno` instead of `bun` on legacy macOS) from `PATH` and writes the shim against them. Used by the Nix package (`flake.nix`, `nix/`).
+`SKALDI_PROVISION=0` skips downloads and builds the shim using `yt-dlp` (with EJS) and Deno 2.3.0+ from `PATH`. Used by the Nix package (`flake.nix`, `nix/`).
 
 ## Structure
 

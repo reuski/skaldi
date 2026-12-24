@@ -21,7 +21,7 @@ func discoveryRoute(path, tag string) stubRoute {
 func TestFetchLatestVersionsChecksUpstreamDespiteFreshCache(t *testing.T) {
 	cacheDir := t.TempDir()
 	if err := SaveCachedVersions(cacheDir, &CachedVersions{
-		Versions:  LatestVersions{YtDlp: "2099.01.01.000000", Bun: "9.9.9"},
+		Versions:  LatestVersions{YtDlp: "2099.01.01.000000", Deno: "9.9.9"},
 		Channel:   versionChannel,
 		CheckedAt: time.Now(),
 	}); err != nil {
@@ -29,15 +29,15 @@ func TestFetchLatestVersionsChecksUpstreamDespiteFreshCache(t *testing.T) {
 	}
 	requested := stubGitHub(t, map[string]string{
 		nightlyReleasePath: "2026.09.27.232945",
-		bunReleasePath:     "bun-v1.2.3",
+		denoReleasePath:    "v2.9.1",
 	}, http.StatusOK)
 
-	ytDlp, bun := fetchLatestVersions(cacheDir, nil)
+	ytDlp, deno := fetchLatestVersions(cacheDir, nil)
 	if !ytDlp.Latest || ytDlp.Version != "2026.09.27.232945" {
 		t.Errorf("yt-dlp = %+v, want upstream 2026.09.27.232945", ytDlp)
 	}
-	if !bun.Latest || bun.Version != "1.2.3" {
-		t.Errorf("bun = %+v, want trimmed 1.2.3", bun)
+	if !deno.Latest || deno.Version != "2.9.1" {
+		t.Errorf("deno = %+v, want trimmed 2.9.1", deno)
 	}
 	if len(*requested) != 2 {
 		t.Fatalf("upstream requests = %v, want one per repo despite a fresh cache", *requested)
@@ -47,7 +47,7 @@ func TestFetchLatestVersionsChecksUpstreamDespiteFreshCache(t *testing.T) {
 	if err != nil || saved == nil {
 		t.Fatalf("cache not readable after fetch: %v", err)
 	}
-	if saved.Versions.YtDlp != "2026.09.27.232945" || saved.Channel != versionChannel {
+	if saved.Versions.YtDlp != "2026.09.27.232945" || saved.Versions.Deno != deno.Version || saved.Channel != versionChannel {
 		t.Errorf("cache not refreshed: %+v", saved)
 	}
 }
@@ -55,7 +55,7 @@ func TestFetchLatestVersionsChecksUpstreamDespiteFreshCache(t *testing.T) {
 func TestFetchLatestVersionsUsesNightlyRepository(t *testing.T) {
 	requested := stubGitHub(t, map[string]string{
 		nightlyReleasePath: "2026.09.27.232945",
-		bunReleasePath:     "bun-v1.2.3",
+		denoReleasePath:    "v2.9.1",
 	}, http.StatusOK)
 
 	ytDlp, _ := fetchLatestVersions(t.TempDir(), nil)
@@ -73,7 +73,7 @@ func TestFetchLatestVersionsOfflineFallback(t *testing.T) {
 	t.Run("matching channel reuses cache", func(t *testing.T) {
 		cacheDir := t.TempDir()
 		if err := SaveCachedVersions(cacheDir, &CachedVersions{
-			Versions:  LatestVersions{YtDlp: "2026.09.26.232945", Bun: "1.1.0"},
+			Versions:  LatestVersions{YtDlp: "2026.09.26.232945", Deno: "2.8.3"},
 			Channel:   versionChannel,
 			CheckedAt: time.Now().Add(-48 * time.Hour),
 		}); err != nil {
@@ -81,22 +81,22 @@ func TestFetchLatestVersionsOfflineFallback(t *testing.T) {
 		}
 		stubGitHub(t, nil, http.StatusServiceUnavailable)
 
-		ytDlp, bun := fetchLatestVersions(cacheDir, nil)
-		if ytDlp.Latest || bun.Latest {
-			t.Errorf("cached fallback reported as checked upstream: %+v %+v", ytDlp, bun)
+		ytDlp, deno := fetchLatestVersions(cacheDir, nil)
+		if ytDlp.Latest || deno.Latest {
+			t.Errorf("cached fallback reported as checked upstream: %+v %+v", ytDlp, deno)
 		}
-		if ytDlp.Version != "2026.09.26.232945" || bun.Version != "1.1.0" {
-			t.Errorf("fallback = %+v %+v, want cached versions", ytDlp, bun)
+		if ytDlp.Version != "2026.09.26.232945" || deno.Version != "2.8.3" {
+			t.Errorf("fallback = %+v %+v, want cached versions", ytDlp, deno)
 		}
-		if !errors.Is(ytDlp.Err, errUpstreamUnavailable) || !errors.Is(bun.Err, errUpstreamUnavailable) {
-			t.Errorf("cached fallback lost the availability error: %v %v", ytDlp.Err, bun.Err)
+		if !errors.Is(ytDlp.Err, errUpstreamUnavailable) || !errors.Is(deno.Err, errUpstreamUnavailable) {
+			t.Errorf("cached fallback lost the availability error: %v %v", ytDlp.Err, deno.Err)
 		}
 	})
 
 	t.Run("stable channel cache is not mistaken for nightly", func(t *testing.T) {
 		cacheDir := t.TempDir()
 		if err := SaveCachedVersions(cacheDir, &CachedVersions{
-			Versions:  LatestVersions{YtDlp: "2026.09.27", Bun: "1.1.0"},
+			Versions:  LatestVersions{YtDlp: "2026.09.27", Deno: "2.8.3"},
 			CheckedAt: time.Now(),
 		}); err != nil {
 			t.Fatal(err)
@@ -115,12 +115,12 @@ func TestFetchLatestVersionsOfflineFallback(t *testing.T) {
 	t.Run("no cache leaves the source unresolved", func(t *testing.T) {
 		stubGitHub(t, nil, http.StatusServiceUnavailable)
 
-		ytDlp, bun := fetchLatestVersions(t.TempDir(), nil)
+		ytDlp, deno := fetchLatestVersions(t.TempDir(), nil)
 		if ytDlp.Version != "" || ytDlp.Latest || ytDlp.Err == nil {
 			t.Errorf("yt-dlp = %+v, want an unresolved source", ytDlp)
 		}
-		if bun.Version != "" || bun.Latest || bun.Err == nil {
-			t.Errorf("bun = %+v, want an unresolved source", bun)
+		if deno.Version != "" || deno.Latest || deno.Err == nil {
+			t.Errorf("deno = %+v, want an unresolved source", deno)
 		}
 	})
 }
@@ -128,10 +128,10 @@ func TestFetchLatestVersionsOfflineFallback(t *testing.T) {
 func TestFetchLatestVersionsKeepsFreshSourceWhenOtherFails(t *testing.T) {
 	unavailableStatus := http.StatusServiceUnavailable
 
-	t.Run("yt-dlp unavailable, bun fresh", func(t *testing.T) {
+	t.Run("yt-dlp unavailable, deno fresh", func(t *testing.T) {
 		cacheDir := t.TempDir()
 		if err := SaveCachedVersions(cacheDir, &CachedVersions{
-			Versions:  LatestVersions{YtDlp: "2026.09.26.232945", Bun: "1.1.0"},
+			Versions:  LatestVersions{YtDlp: "2026.09.26.232945", Deno: "2.8.3"},
 			Channel:   versionChannel,
 			CheckedAt: time.Now(),
 		}); err != nil {
@@ -139,15 +139,15 @@ func TestFetchLatestVersionsKeepsFreshSourceWhenOtherFails(t *testing.T) {
 		}
 		requested := stubGitHubRoutes(t, []stubRoute{
 			{pathPrefix: nightlyReleasePath, status: unavailableStatus},
-			discoveryRoute(bunReleasePath, "bun-v1.2.3"),
+			discoveryRoute(denoReleasePath, "v2.9.1"),
 		})
 
-		ytDlp, bun := fetchLatestVersions(cacheDir, nil)
+		ytDlp, deno := fetchLatestVersions(cacheDir, nil)
 		if ytDlp.Version != "2026.09.26.232945" || ytDlp.Latest {
 			t.Errorf("yt-dlp = %+v, want the channel cache", ytDlp)
 		}
-		if !bun.Latest || bun.Version != "1.2.3" {
-			t.Errorf("bun = %+v, want a fresh 1.2.3", bun)
+		if !deno.Latest || deno.Version != "2.9.1" {
+			t.Errorf("deno = %+v, want a fresh 2.9.1", deno)
 		}
 		if len(*requested) != 2 {
 			t.Fatalf("upstream requests = %v, want both repos checked", *requested)
@@ -157,31 +157,31 @@ func TestFetchLatestVersionsKeepsFreshSourceWhenOtherFails(t *testing.T) {
 		if err != nil || saved == nil {
 			t.Fatalf("cache not readable: %v", err)
 		}
-		if saved.Versions.Bun == "1.2.3" {
+		if saved.Versions.Deno == "2.9.1" {
 			t.Errorf("partial check recorded as a complete one: %+v", saved)
 		}
 	})
 
-	t.Run("bun unavailable, yt-dlp fresh", func(t *testing.T) {
+	t.Run("deno unavailable, yt-dlp fresh", func(t *testing.T) {
 		cacheDir := t.TempDir()
 		if err := SaveCachedVersions(cacheDir, &CachedVersions{
-			Versions:  LatestVersions{YtDlp: "2026.09.26.232945", Bun: "1.1.0"},
+			Versions:  LatestVersions{YtDlp: "2026.09.26.232945", Deno: "2.8.3"},
 			Channel:   versionChannel,
 			CheckedAt: time.Now(),
 		}); err != nil {
 			t.Fatal(err)
 		}
 		requested := stubGitHubRoutes(t, []stubRoute{
-			{pathPrefix: bunReleasePath, status: unavailableStatus},
+			{pathPrefix: denoReleasePath, status: unavailableStatus},
 			discoveryRoute(nightlyReleasePath, "2026.09.27.232945"),
 		})
 
-		ytDlp, bun := fetchLatestVersions(cacheDir, nil)
+		ytDlp, deno := fetchLatestVersions(cacheDir, nil)
 		if !ytDlp.Latest || ytDlp.Version != "2026.09.27.232945" {
 			t.Errorf("yt-dlp = %+v, want a fresh 2026.09.27.232945", ytDlp)
 		}
-		if bun.Version != "1.1.0" || bun.Latest {
-			t.Errorf("bun = %+v, want the channel cache", bun)
+		if deno.Version != "2.8.3" || deno.Latest {
+			t.Errorf("deno = %+v, want the channel cache", deno)
 		}
 		if len(*requested) != 2 {
 			t.Fatalf("upstream requests = %v, want both repos checked", *requested)
@@ -191,19 +191,19 @@ func TestFetchLatestVersionsKeepsFreshSourceWhenOtherFails(t *testing.T) {
 	t.Run("wrong-channel cache is not reused", func(t *testing.T) {
 		cacheDir := t.TempDir()
 		if err := SaveCachedVersions(cacheDir, &CachedVersions{
-			Versions:  LatestVersions{YtDlp: "2026.09.26", Bun: "1.1.0"},
+			Versions:  LatestVersions{YtDlp: "2026.09.26", Deno: "2.8.3"},
 			CheckedAt: time.Now(),
 		}); err != nil {
 			t.Fatal(err)
 		}
 		stubGitHub(t, nil, http.StatusServiceUnavailable)
 
-		ytDlp, bun := fetchLatestVersions(cacheDir, nil)
+		ytDlp, deno := fetchLatestVersions(cacheDir, nil)
 		if ytDlp.Version != "" {
 			t.Errorf("stable-channel yt-dlp cache reused: %+v", ytDlp)
 		}
-		if bun.Version != "" {
-			t.Errorf("untagged bun cache reused: %+v", bun)
+		if deno.Version != "" {
+			t.Errorf("untagged deno cache reused: %+v", deno)
 		}
 	})
 }
@@ -211,10 +211,10 @@ func TestFetchLatestVersionsKeepsFreshSourceWhenOtherFails(t *testing.T) {
 func TestFetchLatestVersionsRejectsMalformedReleaseMetadata(t *testing.T) {
 	requested := stubGitHubRoutes(t, []stubRoute{
 		{pathPrefix: nightlyReleasePath, status: http.StatusOK, body: []byte("not json")},
-		discoveryRoute(bunReleasePath, "bun-v1.2.3"),
+		discoveryRoute(denoReleasePath, "v2.9.1"),
 	})
 
-	ytDlp, bun := fetchLatestVersions(t.TempDir(), nil)
+	ytDlp, deno := fetchLatestVersions(t.TempDir(), nil)
 	if ytDlp.Err == nil {
 		t.Fatal("malformed release metadata accepted")
 	}
@@ -224,29 +224,39 @@ func TestFetchLatestVersionsRejectsMalformedReleaseMetadata(t *testing.T) {
 	if ytDlp.Version != "" || ytDlp.Latest {
 		t.Errorf("yt-dlp = %+v, want no version", ytDlp)
 	}
-	if !bun.Latest {
-		t.Errorf("bun = %+v, want a fresh version despite the other source failing", bun)
+	if !deno.Latest {
+		t.Errorf("deno = %+v, want a fresh version despite the other source failing", deno)
 	}
 	if len(*requested) != 2 {
 		t.Fatalf("upstream requests = %v, want both repos checked", *requested)
 	}
 }
 
+func TestFetchLatestVersionsRejectsMalformedDenoTag(t *testing.T) {
+	for _, tag := range []string{"v", "2.9.1", "v2.9.1/other", "v2.2.9"} {
+		stubGitHub(t, map[string]string{nightlyReleasePath: "2026.09.27.232945", denoReleasePath: tag}, http.StatusOK)
+		_, deno := fetchLatestVersions(t.TempDir(), nil)
+		if deno.Err == nil || errors.Is(deno.Err, errUpstreamUnavailable) || deno.Version != "" {
+			t.Errorf("Deno tag %q: %+v, want fatal metadata error", tag, deno)
+		}
+	}
+}
+
 func TestFetchLatestVersionsTreatsBodyReadFailureAsUnavailable(t *testing.T) {
 	stubGitHubRoutes(t, []stubRoute{
 		{pathPrefix: nightlyReleasePath, status: http.StatusOK, bodyErr: errors.New("connection reset")},
-		discoveryRoute(bunReleasePath, "bun-v1.2.3"),
+		discoveryRoute(denoReleasePath, "v2.9.1"),
 	})
 
-	ytDlp, bun := fetchLatestVersions(t.TempDir(), nil)
+	ytDlp, deno := fetchLatestVersions(t.TempDir(), nil)
 	if !errors.Is(ytDlp.Err, errUpstreamUnavailable) {
 		t.Fatalf("body read failure not classified as unavailable: %v", ytDlp.Err)
 	}
 	if ytDlp.Version != "" {
 		t.Errorf("yt-dlp = %+v, want no version without a cache", ytDlp)
 	}
-	if !bun.Latest {
-		t.Errorf("bun = %+v, want a fresh version", bun)
+	if !deno.Latest {
+		t.Errorf("deno = %+v, want a fresh version", deno)
 	}
 }
 

@@ -18,6 +18,7 @@ self:
   testScript = ''
     machine.wait_for_unit("skaldi.service")
     machine.wait_for_open_port(8080)
+    machine.succeed("grep -Fq -- '--js-runtimes \"deno:/nix/store/' /run/skaldi/bin/yt-dlp")
     machine.succeed("curl -fsS -o /tmp/skaldi-index.html http://localhost:8080/")
     machine.succeed("grep -qi skaldi /tmp/skaldi-index.html")
   '';
