@@ -12,24 +12,25 @@ jobs:
   release:
     name: Release
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@main
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@main
+          persist-credentials: false
+      - uses: actions/setup-go@v7
         with:
           go-version: "stable"
           check-latest: true
-          cache: true
-
+          cache: false
       - name: Install just
-        uses: taiki-e/install-action@just
-
+        uses: taiki-e/install-action@v2
+        with:
+          tool: just
       - name: Build
         run: just release-build
-
       - name: Publish
-        uses: softprops/action-gh-release@master
+        uses: softprops/action-gh-release@v3
         with:
           files: dist/*
           generate_release_notes: true
