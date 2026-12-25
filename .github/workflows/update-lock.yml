@@ -62,7 +62,6 @@ jobs:
         id: pr
         uses: peter-evans/create-pull-request@197560e40247a4a511e4a792e6dbcfbcabd37b03
         with:
-          token: ${{ secrets.DEPS_TOKEN || github.token }}
           branch: chore/update-lock
           delete-branch: true
           title: "chore: update dependencies"
@@ -70,7 +69,7 @@ jobs:
           add-paths: |
             flake.lock
       - name: Request squash auto-merge
-        if: github.ref_protected && vars.DEPS_AUTO_MERGE == 'true' && steps.pr.outputs.pull-request-operation == 'created'
+        if: github.ref_protected && steps.pr.outputs.pull-request-operation == 'created'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ steps.pr.outputs.pull-request-number }}
