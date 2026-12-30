@@ -1,7 +1,7 @@
 self:
 { pkgs, ... }:
 let
-  node = pkgs.nodejs-slim_latest;
+  node = pkgs.nodejs-slim;
 in
 {
   name = "skaldi";

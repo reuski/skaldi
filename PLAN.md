@@ -5,7 +5,7 @@ Standalone builds verify and install only `bin/node` from the latest official No
 ## Release checks
 
 - Run `just all` and `just release-build`. Test fresh, warm and offline starts. Standalone upgrades need one online start. Verify both macOS 11 builds on Big Sur. Only upstream outages allow reuse of verified installations; checksum, archive or probe failures must stop startup.
-- Run `nix flake check --no-write-lock-file` on Linux. Check `nix path-info -r .#default` for `nodejs-slim` and no Deno runtime. The package embeds the store paths for yt-dlp and `nodejs-slim_latest` at build time. Confirm startup needs no downloads. mpv uses the generated shim, not a second yt-dlp package.
+- Run `nix flake check --no-write-lock-file` on Linux. Check `nix path-info -r .#default` for `nodejs-slim` and no Deno runtime. The package embeds the store paths for yt-dlp and `nodejs-slim` at build time. Confirm startup needs no downloads. mpv uses the generated shim, not a second yt-dlp package.
 - Check actual challenge execution with authorized test content. An offline metadata simulation only proves runtime detection and EJS availability.
 
 ## ukko rollout

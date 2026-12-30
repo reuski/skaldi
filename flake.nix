@@ -21,7 +21,7 @@
       forAllSystems = forSystems allSystems;
       version = self.shortRev or self.dirtyShortRev or "dev";
       runtimeFor = pkgs: rec {
-        node = pkgs.nodejs-slim_latest;
+        node = pkgs.nodejs-slim;
         ytdlp = pkgs.yt-dlp.override { jsRuntime = node; };
         player = pkgs.mpv.override { youtubeSupport = false; };
       };
